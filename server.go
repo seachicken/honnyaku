@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,9 +52,10 @@ type textDocumentSyncOptions struct {
 
 type initializationParams struct {
 	InitializationOptions struct {
-		TargetLanguage      string              `json:"targetLanguage"`
-		Model               string              `json:"model"`
-		InitialTranslations []translationUpdate `json:"initialTranslations"`
+		TargetLanguage         string              `json:"targetLanguage"`
+		Model                  string              `json:"model"`
+		InitialTranslations    []translationUpdate `json:"initialTranslations"`
+		InstructedTranslations []translationUpdate `json:"instructedTranslations"`
 	} `json:"initializationOptions"`
 }
 
@@ -113,34 +115,50 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 		return writeMessage(output, notification[modelListUpdate]{"2.0", "honnyaku/models", update})
 	}
 
-	translateVisible := func(uri string, doc *document, visible lineWindow, ranges *[]textRange) error {
-		cached, units := cache.selectUnits(uri, targetLanguage, doc.text)
-		if ranges != nil {
-			cached, units = []unitTranslation{}, nil
-			for _, unit := range rangedGroupedTranslationUnits(doc.text, *ranges) {
-				if text, ok := cache.entries(uri, targetLanguage)[unit.Text]; ok {
-					cached = append(cached, unitTranslation{Range: unit.Range, SourceText: unit.Text, Text: text})
-				} else if message := cache.failed(uri, targetLanguage, unit.Text); message != "" {
-					cached = append(cached, unitTranslation{Range: unit.Range, SourceText: unit.Text, Error: message})
-				} else {
-					units = append(units, unit)
-				}
+	instructionKeys := make(map[string]string)
+	translateVisible := func(uri string, doc *document, params visibleTranslationParams) error {
+		instructions := params.Instructions
+		key := ""
+		if instructions != "" {
+			key = fmt.Sprintf("%x", sha256.Sum256([]byte(instructions)))
+		}
+		source := cacheKey(uri, "").uri
+		if instructionKeys[source] != key {
+			cache.clearSource(source)
+			if key == "" {
+				delete(instructionKeys, source)
+			} else {
+				instructionKeys[source] = key
 			}
 		}
-		selected := units[:0]
-		for _, unit := range units {
-			if unit.Range.End.Line >= visible.StartLine && unit.Range.Start.Line < visible.EndLine {
-				selected = append(selected, unit)
+		var candidates []translationUnit
+		if params.Ranges == nil {
+			candidates = groupedTranslationUnits(translationUnits(doc.text))
+		} else {
+			candidates = rangedGroupedTranslationUnits(doc.text, *params.Ranges)
+		}
+		cached := []unitTranslation{}
+		var units []translationUnit
+		entries := cache.entries(uri, targetLanguage)
+		for _, unit := range candidates {
+			inWindow := unit.Range.End.Line >= params.StartLine && unit.Range.Start.Line < params.EndLine
+			if params.Force && inWindow {
+				units = append(units, unit)
+			} else if text, ok := entries[unit.Text]; ok {
+				cached = append(cached, unitTranslation{Range: unit.Range, SourceText: unit.Text, Text: text})
+			} else if message := cache.failed(uri, targetLanguage, unit.Text); message != "" {
+				cached = append(cached, unitTranslation{Range: unit.Range, SourceText: unit.Text, Error: message})
+			} else if inWindow {
+				units = append(units, unit)
 			}
 		}
-		units = selected
 
 		if len(catalog) > 0 && !catalogLoaded {
 			if err := refreshCatalog(); err != nil {
 				return err
 			}
 		}
-		update := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, Translations: cached}
+		update := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Translations: cached}
 		var usageErr error
 		withUsage := func(ctx context.Context, input agentInput) (string, error) {
 			if len(catalog) > 0 {
@@ -171,7 +189,7 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 		}
 
 		if len(units) > 0 {
-			pending := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, Pending: true, Translations: []unitTranslation{}}
+			pending := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Pending: true, Translations: []unitTranslation{}}
 			for _, unit := range units {
 				pending.Translations = append(pending.Translations, unitTranslation{Range: unit.Range, SourceText: unit.Text})
 			}
@@ -183,7 +201,7 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 				lines[i] = translationLine{Line: unit.Range.Start.Line, Character: unit.Range.Start.Character, Text: unit.Text}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-			translated, err := translate(ctx, translationParams{Lines: lines, TargetLanguage: targetLanguage}, func(lines []translationLine) {
+			translated, err := translate(ctx, translationParams{Lines: lines, TargetLanguage: targetLanguage, Instructions: instructions}, func(lines []translationLine) {
 				if usageErr != nil {
 					return
 				}
@@ -204,7 +222,7 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 					}
 				}
 				usageErr = writeMessage(output, notification[translationUpdate]{"2.0", "honnyaku/translations", translationUpdate{
-					URI: uri, Version: doc.version, TargetLanguage: targetLanguage, Partial: true, Translations: progress,
+					URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Partial: true, Translations: progress,
 				}})
 			}, withUsage)
 			cancel()
@@ -283,7 +301,7 @@ messages:
 					docs[uri] = &document{text: params.TextDocument.Text, version: params.TextDocument.Version}
 					cached, _ := cache.selectUnits(uri, targetLanguage, params.TextDocument.Text)
 					if len(cached) > 0 && (params.TextDocument.LanguageID == "markdown" || params.TextDocument.LanguageID == "plaintext") {
-						update := translationUpdate{URI: uri, Version: params.TextDocument.Version, TargetLanguage: targetLanguage, Translations: cached, Restored: true}
+						update := translationUpdate{URI: uri, Version: params.TextDocument.Version, TargetLanguage: targetLanguage, InstructionKey: instructionKeys[cacheKey(uri, "").uri], Translations: cached, Restored: true}
 						if err := writeMessage(output, notification[translationUpdate]{"2.0", "honnyaku/translations", update}); err != nil {
 							return 1, err
 						}
@@ -330,10 +348,20 @@ messages:
 					targetLanguage = params.InitializationOptions.TargetLanguage
 				}
 				model = strings.TrimSpace(params.InitializationOptions.Model)
-				for i := len(params.InitializationOptions.InitialTranslations) - 1; i >= 0; i-- {
-					update := params.InitializationOptions.InitialTranslations[i]
-					if update.Pending {
+				saved := append(params.InitializationOptions.InitialTranslations, params.InitializationOptions.InstructedTranslations...)
+				importedKeys := make(map[string]string)
+				for i := len(saved) - 1; i >= 0; i-- {
+					update := saved[i]
+					if update.Pending || update.Partial {
 						continue
+					}
+					source := cacheKey(update.URI, "").uri
+					if key, exists := importedKeys[source]; exists && key != update.InstructionKey {
+						continue
+					}
+					importedKeys[source] = update.InstructionKey
+					if update.InstructionKey != "" {
+						instructionKeys[source] = update.InstructionKey
 					}
 					for j := len(update.Translations) - 1; j >= 0; j-- {
 						item := update.Translations[j]
@@ -345,7 +373,7 @@ messages:
 				initialized = true
 				result = &initializeResult{
 					ServerInfo:   serverInfo{Name: "Honnyaku"},
-					Capabilities: serverCapabilities{Experimental: map[string]bool{"honnyakuThreadResponses": true, "honnyakuCacheDeletion": true, "honnyakuRangeTranslation": true, "honnyakuViewportTranslation": true, "honnyakuModelSelection": true, "honnyakuModelCatalog": true}, TextDocumentSync: textDocumentSyncOptions{OpenClose: true, Change: 1}},
+					Capabilities: serverCapabilities{Experimental: map[string]bool{"honnyakuTranslationInstructions": true, "honnyakuThreadResponses": true, "honnyakuCacheDeletion": true, "honnyakuRangeTranslation": true, "honnyakuViewportTranslation": true, "honnyakuModelSelection": true, "honnyakuModelCatalog": true}, TextDocumentSync: textDocumentSyncOptions{OpenClose: true, Change: 1}},
 				}
 			case "honnyaku/readThreadResponses":
 				var params struct{ ThreadID string }
@@ -369,12 +397,7 @@ messages:
 					failure = &rpcError{-32602, "Invalid cache deletion parameters"}
 					break
 				}
-				delete(cache.files, cacheKey(params.URI, params.TargetLanguage))
-				for key := range cache.invalid {
-					if key.translationCacheKey == cacheKey(params.URI, params.TargetLanguage) {
-						delete(cache.invalid, key)
-					}
-				}
+				cache.clear(cacheKey(params.URI, params.TargetLanguage))
 			case "honnyaku/translateVisible":
 				var params visibleTranslationParams
 				if err := json.Unmarshal(req.Params, &params); err != nil ||
@@ -397,7 +420,7 @@ messages:
 				// The request carries an atomic snapshot: document sync may still be queued
 				// by the IDE when an edit and a viewport event arrive together.
 				doc.text, doc.version = params.TextDocument.Text, params.TextDocument.Version
-				if err := translateVisible(uri, doc, params.lineWindow, params.Ranges); err != nil {
+				if err := translateVisible(uri, doc, params); err != nil {
 					return 1, err
 				}
 			case "shutdown":
@@ -462,6 +485,7 @@ type translationUpdate struct {
 	URI            string            `json:"uri"`
 	Version        int               `json:"version"`
 	TargetLanguage string            `json:"targetLanguage"`
+	InstructionKey string            `json:"instructionKey,omitempty"`
 	Translations   []unitTranslation `json:"translations"`
 	Restored       bool              `json:"restored,omitempty"`
 	Pending        bool              `json:"pending,omitempty"`
@@ -515,6 +539,28 @@ type translationCache struct {
 type translationFailureKey struct {
 	translationCacheKey
 	source string
+}
+
+func (c *translationCache) clear(key translationCacheKey) {
+	delete(c.files, key)
+	for failed := range c.invalid {
+		if failed.translationCacheKey == key {
+			delete(c.invalid, failed)
+		}
+	}
+}
+
+func (c *translationCache) clearSource(uri string) {
+	for key := range c.files {
+		if key.uri == uri {
+			delete(c.files, key)
+		}
+	}
+	for failed := range c.invalid {
+		if failed.uri == uri {
+			delete(c.invalid, failed)
+		}
+	}
 }
 
 func (c *translationCache) failed(uri, language, source string) string {
@@ -588,5 +634,7 @@ type visibleTranslationParams struct {
 		Text    string `json:"text"`
 	} `json:"textDocument"`
 	lineWindow
-	Ranges *[]textRange `json:"ranges"`
+	Ranges       *[]textRange `json:"ranges"`
+	Instructions string       `json:"instructions"`
+	Force        bool         `json:"force"`
 }

@@ -32,7 +32,7 @@ func Test_Lifecycle(t *testing.T) {
 	}
 	reader := bufio.NewReader(&output)
 	for i, want := range []string{
-		`{"jsonrpc":"2.0","id":"1","result":{"capabilities":{"experimental":{"honnyakuThreadResponses":true,"honnyakuCacheDeletion":true,"honnyakuRangeTranslation":true,"honnyakuModelSelection":true,"honnyakuModelCatalog":true,"honnyakuViewportTranslation":true},"textDocumentSync":{"openClose":true,"change":1}},"serverInfo":{"name":"Honnyaku"}}}`,
+		`{"jsonrpc":"2.0","id":"1","result":{"capabilities":{"experimental":{"honnyakuThreadResponses":true,"honnyakuTranslationInstructions":true,"honnyakuCacheDeletion":true,"honnyakuRangeTranslation":true,"honnyakuModelSelection":true,"honnyakuModelCatalog":true,"honnyakuViewportTranslation":true},"textDocumentSync":{"openClose":true,"change":1}},"serverInfo":{"name":"Honnyaku"}}}`,
 		`{"jsonrpc":"2.0","id":2,"result":null}`,
 	} {
 		body, err := readMessage(reader)
@@ -626,5 +626,59 @@ func TestReadThreadResponses(t *testing.T) {
 	}
 	if err := json.Unmarshal(requests.Bytes(), &request); err != nil || request.Method != "thread/read" || request.Params.ThreadID != "selected" || !request.Params.IncludeTurns {
 		t.Fatalf("unexpected request: %s", requests.Bytes())
+	}
+}
+
+func Test_ChangingTranslationInstructionsInvalidatesCache(t *testing.T) {
+	const text = "first\n\nsecond"
+	const instructions = "Translate quoted passages."
+	request := func(id, start, end int, instruction string, force bool) string {
+		var message map[string]any
+		if err := json.Unmarshal([]byte(translateSnapshot(1, text)), &message); err != nil {
+			t.Fatal(err)
+		}
+		message["id"] = id
+		params := message["params"].(map[string]any)
+		params["startLine"], params["endLine"] = start, end
+		params["instructions"], params["force"] = instruction, force
+		data, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	var calls []translationParams
+	run := func(_ context.Context, input agentInput) (string, error) {
+		var params translationParams
+		if err := json.Unmarshal([]byte(input.Text), &params); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, params)
+		var texts []string
+		for _, line := range params.Lines {
+			texts = append(texts, strings.ToUpper(line.Text))
+		}
+		return translationReply(t, input, texts), nil
+	}
+	updates := runCacheSession(t, &translationCache{}, run, initializeEnglish, openUnchanged,
+		request(2, 0, 3, "", false),
+		request(3, 0, 3, instructions, false),
+		request(4, 0, 3, instructions, false),
+		request(5, 2, 3, instructions, true),
+		request(6, 0, 3, "", false),
+		request(7, 0, 1, instructions, false),
+	)
+	if len(calls) != 5 || calls[0].Instructions != "" || calls[1].Instructions != instructions ||
+		len(calls[1].Lines) != 2 || calls[2].Instructions != instructions ||
+		len(calls[2].Lines) != 1 || calls[2].Lines[0].Text != "second" ||
+		calls[3].Instructions != "" || len(calls[3].Lines) != 2 ||
+		calls[4].Instructions != instructions || len(calls[4].Lines) != 1 || calls[4].Lines[0].Text != "first" {
+		t.Fatalf("unexpected requests to agent: %+v", calls)
+	}
+	if last := updates[len(updates)-1]; last.InstructionKey == "" || len(last.Translations) != 1 {
+		t.Fatalf("previous instruction results leaked into current cache: %+v", last)
+	}
+	if updates[len(updates)-3].InstructionKey != "" {
+		t.Fatalf("unexpected instruction keys: %+v", updates)
 	}
 }
