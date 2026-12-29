@@ -182,7 +182,6 @@ func Test_InvalidNumberedTranslationsRetryThenFail(t *testing.T) {
 		`{"lines":[]}`,
 		`{"lines":[{"line":2,"character":0,"text":"a"},{"line":2,"character":0,"text":"b"}]}`,
 		`{"lines":[{"line":2,"character":0,"text":"a"},{"line":9,"character":0,"text":"b"}]}`,
-		`{"lines":[{"line":2,"character":0,"text":"a\nb"},{"line":3,"character":0,"text":"c"}]}`,
 		`{"lines":[{"line":2,"character":0,"text":"a\rb"},{"line":3,"character":0,"text":"c"}]}`,
 		`{"lines":[{"line":2,"character":0,"text":" "},{"line":3,"character":0,"text":"b"}]}`,
 		`{"lines":[{"line":2,"text":"a"},{"line":3,"character":0,"text":"b"}]}`,
@@ -261,7 +260,7 @@ func Test_InvalidStreamedLinesAreNotPublished(t *testing.T) {
 	for _, invalid := range []string{
 		`{"line":99,"character":0,"text":"unknown"}`,
 		`{"line":2,"character":0,"text":"duplicate"}`,
-		`{"line":3,"character":0,"text":"two\nlines"}`,
+		`{"line":3,"character":0,"text":" "}`,
 		`{"line":3,"text":"missing column"}`,
 	} {
 		t.Run(invalid, func(t *testing.T) {
@@ -314,10 +313,10 @@ func Test_MultilineTranslationPreservesSourceLineLayout(t *testing.T) {
 		text  string
 		valid bool
 	}{
-		{"表示中のテキストを翻訳できます。", false},
+		{"表示中のテキストを翻訳できます。", true},
 		{"表示中のテキストを\n翻訳できます。", true},
-		{"\n表示中のテキストを翻訳できます。", false},
-		{"表示中のテキストを翻訳できます。\n", false}, {"", false}, {"\n", false}, {"one\ntwo\nthree", false},
+		{"\n表示中のテキストを翻訳できます。", true},
+		{"表示中のテキストを翻訳できます。\n", true}, {"", false}, {"\n", false}, {"one\ntwo\nthree", true}, {"一", true},
 	} {
 		data, _ := json.Marshal(map[string]any{"lines": []translationLine{{Line: 4, Text: tc.text}}})
 		got, err := validateTranslationOutput(string(data), input)
@@ -363,30 +362,20 @@ func Test_RedistributedBlockCacheInvalidatesTogether(t *testing.T) {
 	}
 }
 
-func Test_CollapsedMultilineTranslationRetriesWithoutPublishingBlankPadding(t *testing.T) {
-	params := translationParams{Lines: []translationLine{{Line: 2, Text: "This feature allows you to\ntranslate visible text."}}}
+func Test_CollapsedMultilineTranslationIsPadded(t *testing.T) {
+	params := translationParams{Lines: []translationLine{{Line: 50, Text: "first line\nsecond line\nthird line"}}}
 	calls := 0
 	var progress []translationLine
 	got, err := translate(context.Background(), params, func(lines []translationLine) {
 		progress = append([]translationLine(nil), lines...)
 	}, func(_ context.Context, in agentInput) (string, error) {
 		calls++
-		if calls == 1 {
-			collapsed := translationReply(t, in, []string{"この機能で表示中のテキストを翻訳できます。\n"})
-			in.OnTextDelta(collapsed)
-			if len(progress) != 0 {
-				t.Fatalf("collapsed translation published: %+v", progress)
-			}
-			return collapsed, nil
-		}
-		if !strings.Contains(in.Feedback, "previous response was invalid") {
-			t.Fatal("missing correction instruction")
-		}
-		corrected := translationReply(t, in, []string{"この機能で、表示中のテキストを\n翻訳できます。"})
-		in.OnTextDelta(corrected)
-		return corrected, nil
+		collapsed := translationReply(t, in, []string{"日本語の翻訳です。"})
+		in.OnTextDelta(collapsed)
+		return collapsed, nil
 	})
-	if err != nil || calls != 2 || len(progress) != 1 || !reflect.DeepEqual(got, []string{"この機能で、表示中のテキストを\n翻訳できます。"}) {
+	want := []string{"日本語の翻訳です。\n\n"}
+	if err != nil || calls != 1 || !reflect.DeepEqual(got, want) || len(progress) != 1 || progress[0].Text != want[0] {
 		t.Fatalf("got %q, %v; calls=%d; progress=%+v", got, err, calls, progress)
 	}
 }

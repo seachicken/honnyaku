@@ -586,7 +586,7 @@ func Test_InvalidLayoutStopsUntilSourceChangesOrRetranslate(t *testing.T) {
 			cache := &translationCache{}
 			runCacheSession(t, cache, func(_ context.Context, in agentInput) (string, error) {
 				calls++
-				return translationReply(t, in, []string{"collapsed"}), nil
+				return translationReply(t, in, []string{" "}), nil
 			}, initializeEnglish, openUnchanged,
 				request(1, 0, 1, "already\nuntouched"),
 				request(1, 1, 2, "already\nuntouched"),
