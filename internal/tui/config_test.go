@@ -7,11 +7,16 @@ import (
 )
 
 func TestTranslationConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	t.Setenv("HONNYAKU_CONFIG", path)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path := filepath.Join(home, ".config", "honnyaku", "config.yaml")
 	config, err := loadTranslationConfig()
 	if err != nil || config.resolveTarget() != "ja" {
 		t.Fatalf("defaults: %+v, %v", config, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("# Shared translation settings\nmodel: test-model\npreferredLanguage: fr\ntargetLanguage: Preferred\n"), 0600); err != nil {
 		t.Fatal(err)

@@ -19,27 +19,13 @@ type translationConfig struct {
 	TargetLanguage    string `yaml:"targetLanguage"`
 }
 
-func translationConfigPath() (string, error) {
-	if path := os.Getenv("HONNYAKU_CONFIG"); path != "" {
-		return path, nil
-	}
-	root := os.Getenv("XDG_CONFIG_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		root = filepath.Join(home, ".config")
-	}
-	return filepath.Join(root, "honnyaku", "config.yaml"), nil
-}
-
 func loadTranslationConfig() (translationConfig, error) {
 	config := translationConfig{PreferredLanguage: "ja", TargetLanguage: "Auto"}
-	path, err := translationConfigPath()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return config, err
 	}
+	path := filepath.Join(home, ".config", "honnyaku", "config.yaml")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return config, nil

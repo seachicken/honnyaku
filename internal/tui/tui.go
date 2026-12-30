@@ -22,6 +22,7 @@ import (
 
 type tuiSource struct {
 	kind, id, title string
+	parentInfo      os.FileInfo
 }
 
 type tuiChoice struct {
@@ -560,11 +561,28 @@ func (u *honnyakuTUI) openFile(path string) {
 		u.editFilePath(strings.TrimRight(inputPath, "/") + "/")
 		return
 	}
-	if !info.Mode().IsRegular() {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		u.setStatus(terminalText(err.Error()))
+		return
+	}
+	defer root.Close()
+	parent, err := root.Stat(".")
+	if err != nil {
+		u.setStatus(terminalText(err.Error()))
+		return
+	}
+	entry, err := root.Lstat(filepath.Base(path))
+	if err != nil {
+		u.setStatus(terminalText(err.Error()))
+		return
+	}
+	if !entry.Mode().IsRegular() {
 		u.setStatus("Choose a regular text file.")
 		return
 	}
-	u.startWatching(tuiSource{kind: "file", id: path, title: path})
+	// Retain the selected directory identity across target/model changes.
+	u.startWatching(tuiSource{kind: "file", id: path, title: path, parentInfo: parent})
 }
 
 func (u *honnyakuTUI) editFilePath(path string) {
@@ -598,7 +616,7 @@ func (u *honnyakuTUI) fileCompletions(path string) []string {
 		}
 		if info.IsDir() {
 			name += "/"
-		} else if !info.Mode().IsRegular() {
+		} else if !info.Mode().IsRegular() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		} else if name == prefix {
 			return nil
@@ -808,7 +826,7 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 				})
 			}, stderr, time.Second, u.findActive)
 		} else {
-			file := watchedTextFile{path: source.id}
+			file := watchedTextFile{path: source.id, parentInfo: source.parentInfo}
 			if _, err = file.refresh(true); err == nil {
 				translator := cliTranslator{run: run, config: config, cache: newCLICache("files", source.id, stderr), onTranslate: activity}
 				err = watchFile(ctx, &file, &translator, stderr, 250*time.Millisecond, func(source string) {

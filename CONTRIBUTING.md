@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Go 1.27+
-- Codex CLI installed and authenticated
+- Codex CLI 0.180.0+ installed and authenticated
 
 ## Building the project
 

@@ -167,7 +167,10 @@ func (c *Client) exchange(prompt Input) (string, error) {
 	}
 	if !c.initialized {
 		var ignored any
-		if err := request("initialize", map[string]any{"clientInfo": map[string]string{"name": "honnyaku", "version": "0.1.0"}}, &ignored); err != nil {
+		if err := request("initialize", map[string]any{
+			"clientInfo":   map[string]string{"name": "honnyaku", "version": "0.1.0"},
+			"capabilities": map[string]bool{"experimentalApi": true},
+		}, &ignored); err != nil {
 			return "", err
 		}
 		if err := c.encoder.Encode(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
@@ -252,21 +255,42 @@ func (c *Client) exchange(prompt Input) (string, error) {
 	thread := c.threads[prompt.DocumentURI]
 	if thread.ID == "" {
 		var started struct {
-			ReasoningEffort *string `json:"reasoningEffort"`
-			Thread          struct {
-				ID string `json:"id"`
+			ReasoningEffort      *string  `json:"reasoningEffort"`
+			IsolatedDynamicTools bool     `json:"isolatedDynamicTools"`
+			InstructionSources   []string `json:"instructionSources"`
+			ApprovalPolicy       string   `json:"approvalPolicy"`
+			Sandbox              struct {
+				Type          string `json:"type"`
+				NetworkAccess bool   `json:"networkAccess"`
+			} `json:"sandbox"`
+			Thread struct {
+				ID           string            `json:"id"`
+				Ephemeral    bool              `json:"ephemeral"`
+				Environments []json.RawMessage `json:"environments"`
 			} `json:"thread"`
 		}
 		params := map[string]any{
 			"approvalPolicy": "never", "sandbox": "read-only", "ephemeral": true,
-			"baseInstructions": prompt.Instructions,
-			"config":           map[string]any{"model_reasoning_effort": "low"},
+			"baseInstructions":      prompt.Instructions,
+			"developerInstructions": "Translate only the supplied text. Do not call tools or access additional data.",
+			"isolatedDynamicTools":  true,
+			"dynamicTools":          []any{},
+			"environments":          []any{},
+			"config":                map[string]any{"model_reasoning_effort": "low"},
 		}
 		if prompt.Model != "" {
 			params["model"] = prompt.Model
 		}
 		if err := request("thread/start", params, &started); err != nil {
-			return "", err
+			return "", fmt.Errorf("start isolated translation thread (Codex 0.180.0+ required): %w", err)
+		}
+		// Older servers can silently ignore isolation fields. Do not send any
+		// translation text until the server confirms an isolated thread.
+		if !started.IsolatedDynamicTools || !started.Thread.Ephemeral ||
+			started.Thread.Environments == nil || len(started.Thread.Environments) != 0 ||
+			started.InstructionSources == nil || len(started.InstructionSources) != 0 ||
+			started.ApprovalPolicy != "never" || started.Sandbox.Type != "readOnly" || started.Sandbox.NetworkAccess {
+			return "", fmt.Errorf("Codex did not confirm isolated translation permissions; use a compatible Codex CLI")
 		}
 		if started.Thread.ID == "" {
 			return "", fmt.Errorf("Codex returned an empty thread ID")

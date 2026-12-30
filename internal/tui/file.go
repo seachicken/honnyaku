@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -61,14 +62,32 @@ func (s *cliTranslator) translateFile(ctx context.Context, path, source string) 
 	return renderTranslation(source, units, result), nil
 }
 
+var errFileChangedDuringOpen = errors.New("file changed while opening")
+
 type watchedTextFile struct {
-	path string
-	info os.FileInfo
-	text string
+	path       string
+	parentInfo os.FileInfo
+	info       os.FileInfo
+	text       string
 }
 
 func (file *watchedTextFile) refresh(force bool) (bool, error) {
-	info, err := os.Stat(file.path)
+	// Resolve each operation inside a directory handle. Changes to a parent
+	// symlink cannot redirect an existing watch into another directory.
+	root, err := os.OpenRoot(filepath.Dir(file.path))
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	parent, err := root.Stat(".")
+	if err != nil {
+		return false, err
+	}
+	if file.parentInfo != nil && !os.SameFile(file.parentInfo, parent) {
+		return false, fmt.Errorf("watched directory changed: %s", file.path)
+	}
+	name := filepath.Base(file.path)
+	info, err := root.Lstat(name)
 	if err != nil {
 		return false, err
 	}
@@ -78,7 +97,24 @@ func (file *watchedTextFile) refresh(force bool) (bool, error) {
 	if !force && file.info != nil && os.SameFile(info, file.info) && info.Size() == file.info.Size() && info.ModTime().Equal(file.info.ModTime()) {
 		return false, nil
 	}
-	data, err := os.ReadFile(file.path)
+	handle, err := openWatchedFile(root, name)
+	if err != nil {
+		return false, err
+	}
+	defer handle.Close()
+	opened, err := handle.Stat()
+	if err != nil {
+		return false, err
+	}
+	// An editor can atomically replace a regular file while a poll is in
+	// flight. Check the descriptor before reading and retry on the next poll.
+	if !opened.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular text file", file.path)
+	}
+	if !os.SameFile(info, opened) {
+		return false, errFileChangedDuringOpen
+	}
+	data, err := io.ReadAll(handle)
 	if err != nil {
 		return false, err
 	}
@@ -87,7 +123,7 @@ func (file *watchedTextFile) refresh(force bool) (bool, error) {
 	}
 	text := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
 	changed := file.info == nil || text != file.text
-	file.info, file.text = info, text
+	file.parentInfo, file.info, file.text = parent, opened, text
 	return changed, nil
 }
 
@@ -111,6 +147,8 @@ func watchFile(ctx context.Context, file *watchedTextFile, translator *cliTransl
 				fmt.Fprintln(stderr, "File removed. Honnyaku stopped.")
 				return nil
 			}
+		} else if errors.Is(err, errFileChangedDuringOpen) {
+			pending, due = true, time.Now().Add(2*interval)
 		} else if err != nil {
 			return err
 		} else {
@@ -133,6 +171,8 @@ func watchFile(ctx context.Context, file *watchedTextFile, translator *cliTransl
 					switch {
 					case errors.Is(readErr, os.ErrNotExist):
 						missingSince, due = time.Now(), time.Now().Add(2*interval)
+					case errors.Is(readErr, errFileChangedDuringOpen):
+						due = time.Now().Add(2 * interval)
 					case readErr != nil:
 						return readErr
 					case changed:

@@ -145,3 +145,73 @@ func TestWatchFileDiscardsStalePreviewAndStopsOnRemoval(t *testing.T) {
 		t.Fatalf("calls=%d output=%q stderr=%q", calls, output, stderr.String())
 	}
 }
+
+func TestWatchedFileRejectsSymlinkReplacement(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "watched.txt")
+	other := filepath.Join(root, "other.txt")
+	if err := os.WriteFile(path, []byte("selected"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("unselected"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := watchedTextFile{path: path}
+	if _, err := file.refresh(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	if _, err := file.refresh(false); err == nil || file.text != "selected" {
+		t.Fatalf("redirected file was read: text=%q err=%v", file.text, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(root, "saved.tmp")
+	if err := os.WriteFile(replacement, []byte("ordinary atomic save"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := file.refresh(false); err != nil || !changed || file.text != "ordinary atomic save" {
+		t.Fatalf("atomic save failed: text=%q changed=%v err=%v", file.text, changed, err)
+	}
+}
+
+func TestWatchedFileRejectsReplacedParentDirectory(t *testing.T) {
+	root := t.TempDir()
+	directory := filepath.Join(root, "selected")
+	other := filepath.Join(root, "other")
+	for _, dir := range []string{directory, other} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte(filepath.Base(dir)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := watchedTextFile{path: filepath.Join(directory, "note.txt")}
+	if _, err := file.refresh(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(directory, filepath.Join(root, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, directory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.refresh(false); err == nil || file.text != "selected" {
+		t.Fatalf("replaced directory was read: text=%q err=%v", file.text, err)
+	}
+	// A target change creates a new file watcher using the selected parent.
+	reopened := watchedTextFile{path: file.path, parentInfo: file.parentInfo}
+	if _, err := reopened.refresh(true); err == nil {
+		t.Fatal("a new watcher accepted a replaced directory")
+	}
+}
