@@ -1,4 +1,4 @@
-module seachicken/honnyaku
+module github.com/seachicken/honnyaku
 
 go 1.27.0
 

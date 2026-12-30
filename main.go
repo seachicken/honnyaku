@@ -4,12 +4,27 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime/debug"
+	"strings"
 
-	"seachicken/honnyaku/internal/server"
-	"seachicken/honnyaku/internal/tui"
+	"github.com/seachicken/honnyaku/internal/server"
+	"github.com/seachicken/honnyaku/internal/tui"
 )
 
-var version = "0.7.0-dev"
+const developmentVersion = "0.7.1-dev"
+
+var version = developmentVersion
+
+func currentVersion() string {
+	// GoReleaser sets version at link time. A versioned go install embeds
+	// its module version in the build information instead.
+	if version == developmentVersion {
+		if info, ok := debug.ReadBuildInfo(); ok && strings.HasPrefix(info.Main.Version, "v") && !strings.HasSuffix(info.Main.Version, "+dirty") {
+			return strings.TrimPrefix(info.Main.Version, "v")
+		}
+	}
+	return version
+}
 
 const usage = `Usage:
   honnyaku             Launch the interactive translation TUI
@@ -27,7 +42,7 @@ func main() {
 	case len(os.Args) == 2 && os.Args[1] == "--server":
 		code, err = server.Serve(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--version":
-		fmt.Fprintln(os.Stdout, version)
+		fmt.Fprintln(os.Stdout, currentVersion())
 	case len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help"):
 		fmt.Fprint(os.Stdout, usage)
 	default:

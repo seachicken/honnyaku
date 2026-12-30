@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/codex"
 )
 
 func Test_RangedTranslationUnits(t *testing.T) {

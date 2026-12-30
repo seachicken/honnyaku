@@ -11,8 +11,8 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"seachicken/honnyaku/internal/codex"
-	"seachicken/honnyaku/internal/translation"
+	"github.com/seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/translation"
 )
 
 func TestHistoryRequestsOnlyBlocksIntersectingViewport(t *testing.T) {

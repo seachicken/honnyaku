@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"seachicken/honnyaku/internal/translation"
+	"github.com/seachicken/honnyaku/internal/translation"
 )
 
 const maxCLICacheBytes = 4 * 1024 * 1024

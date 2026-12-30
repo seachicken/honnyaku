@@ -11,7 +11,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/codex"
 )
 
 func TestSessionLockHelper(t *testing.T) {

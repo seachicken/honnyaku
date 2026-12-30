@@ -8,6 +8,12 @@ Honnyaku automatically translates your text after a brief pause in editing, brin
 
 Translating while writing often means copying text into another tool and repeating the process after every revision. Honnyaku aims to make translation part of the writing flow, with automatic updates as your file changes.
 
+## Installation
+
+```sh
+go install github.com/seachicken/honnyaku@latest
+```
+
 ## Usage
 
 ```sh

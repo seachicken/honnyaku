@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode"
 
-	"seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/codex"
 )
 
 type activeSessionFinder func(context.Context) (map[string]bool, error)

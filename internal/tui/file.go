@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"seachicken/honnyaku/internal/translation"
+	"github.com/seachicken/honnyaku/internal/translation"
 )
 
 const fileTranslationInstructions = "Translate document prose naturally. Preserve Markdown and AsciiDoc formatting, code blocks, commands, paths and identifiers."

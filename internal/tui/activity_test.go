@@ -11,8 +11,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"seachicken/honnyaku/internal/codex"
-	"seachicken/honnyaku/internal/translation"
+	"github.com/seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/translation"
 )
 
 func TestShimmerMovesHighlightOverOriginalText(t *testing.T) {

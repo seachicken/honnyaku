@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"seachicken/honnyaku/internal/codex"
-	"seachicken/honnyaku/internal/translation"
+	"github.com/seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/translation"
 )
 
 func TestSessionHistoryCacheSeparatesModelsTargetsAndSessions(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"seachicken/honnyaku/internal/translation"
+	"github.com/seachicken/honnyaku/internal/translation"
 )
 
 type historyBlock struct {

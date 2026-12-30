@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"seachicken/honnyaku/internal/codex"
+	"github.com/seachicken/honnyaku/internal/codex"
 )
 
 type Position struct {
