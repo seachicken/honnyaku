@@ -1,12 +1,19 @@
 # Honnyaku
 
-A language server that translates your text with AI as you write.
+A terminal translation UI and language server for translating text with AI as you write.
 
 Honnyaku automatically translates your text after a brief pause in editing, bringing translation into your editor through the Language Server Protocol (LSP).
 
 ## Motivation
 
 Translating while writing often means copying text into another tool and repeating the process after every revision. Honnyaku aims to make translation part of the writing flow, with automatic updates as your file changes.
+
+## Usage
+
+```sh
+honnyaku          # Start the translation TUI
+honnyaku --server # Start the language server (LSP)
+```
 
 ## FAQ
 

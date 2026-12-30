@@ -11,7 +11,7 @@
 go build -o honnyaku .
 ```
 
-For development, run `go run .` through your editor's LSP client.
+For development, run `go run . --server` through your editor's LSP client.
 
 Please run:
 

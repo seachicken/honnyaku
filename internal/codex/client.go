@@ -1,4 +1,4 @@
-package main
+package codex
 
 import (
 	"context"
@@ -11,13 +11,17 @@ import (
 	"strings"
 )
 
-type agent func(context.Context, agentInput) (string, error)
+type Agent func(context.Context, Input) (string, error)
 
-type agentInput struct {
+type Input struct {
 	ReadThreadID      string
+	ListThreads       bool
+	ThreadCWD         string
+	ThreadIDs         []string
+	OnThreads         func([]Session)
 	OnResponses       func([]string)
 	ListModels        bool
-	OnModels          func([]codexModel)
+	OnModels          func([]Model)
 	Model             string
 	DocumentURI       string
 	Feedback          string
@@ -25,16 +29,23 @@ type agentInput struct {
 	OutputSchema      map[string]any
 	Text              string
 	OnTextDelta       func(string)
-	OnTokenUsage      func(tokenUsage)
+	OnTokenUsage      func(TokenUsage)
 	OnReasoningEffort func(*string)
 }
 
-type tokenUsage struct {
+type TokenUsage struct {
 	InputTokens       int64 `json:"inputTokens"`
 	CachedInputTokens int64 `json:"cachedInputTokens"`
 	OutputTokens      int64 `json:"outputTokens"`
 	TotalTokens       int64 `json:"totalTokens"`
 }
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *rpcError) Error() string { return e.Message }
 
 type appMessage struct {
 	ID     json.RawMessage `json:"id"`
@@ -44,9 +55,12 @@ type appMessage struct {
 	Error  *rpcError       `json:"error"`
 }
 
+func NewClient(stderr io.Writer) *Client { return &Client{stderr: stderr} }
+
 // One App Server process serves all files. Threads are retained by URI for the
 // lifetime of this connection, including when a document is closed and reopened.
-type codexClient struct {
+type Client struct {
+	stderr      io.Writer
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
 	encoder     *json.Encoder
@@ -61,16 +75,16 @@ type codexThread struct {
 	ReasoningEffort *string
 }
 
-func (c *codexClient) close() {
+func (c *Client) Close() {
 	if c.cmd != nil {
 		c.stdin.Close()
 		c.cmd.Process.Kill()
 		c.cmd.Wait()
 	}
-	*c = codexClient{}
+	*c = Client{stderr: c.stderr}
 }
 
-func (c *codexClient) run(ctx context.Context, input agentInput) (text string, err error) {
+func (c *Client) Run(ctx context.Context, input Input) (text string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -85,7 +99,10 @@ func (c *codexClient) run(ctx context.Context, input agentInput) (text string, e
 			stdin.Close()
 			return "", err
 		}
-		cmd.Stderr = os.Stderr
+		cmd.Stderr = c.stderr
+		if cmd.Stderr == nil {
+			cmd.Stderr = os.Stderr
+		}
 		if err := cmd.Start(); err != nil {
 			stdin.Close()
 			stdout.Close()
@@ -108,13 +125,13 @@ func (c *codexClient) run(ctx context.Context, input agentInput) (text string, e
 		}
 		var rejection *rpcError
 		if err != nil && !(input.ReadThreadID != "" && errors.As(err, &rejection)) {
-			c.close()
+			c.Close()
 		}
 	}()
 	return c.exchange(input)
 }
 
-func (c *codexClient) exchange(prompt agentInput) (string, error) {
+func (c *Client) exchange(prompt Input) (string, error) {
 	var queued []appMessage
 	read := func() (appMessage, error) {
 		var msg appMessage
@@ -159,6 +176,21 @@ func (c *codexClient) exchange(prompt agentInput) (string, error) {
 		c.initialized = true
 		c.threads = make(map[string]codexThread)
 	}
+	if prompt.ListThreads {
+		params := map[string]any{
+			"limit": len(prompt.ThreadIDs), "sortKey": "updated_at", "sortDirection": "desc",
+			"includedThreadIds": prompt.ThreadIDs, "sourceKinds": []string{"cli", "vscode", "exec", "appServer"},
+		}
+		if prompt.ThreadCWD != "" {
+			params["cwd"] = prompt.ThreadCWD
+		}
+		var result struct{ Data []Session }
+		if err := request("thread/list", params, &result); err != nil {
+			return "", err
+		}
+		prompt.OnThreads(result.Data)
+		return "", nil
+	}
 	if prompt.ReadThreadID != "" {
 		var result struct {
 			Thread struct {
@@ -185,7 +217,7 @@ func (c *codexClient) exchange(prompt agentInput) (string, error) {
 		return "", nil
 	}
 	if prompt.ListModels {
-		models := []codexModel{}
+		models := []Model{}
 		cursor := ""
 		seen := map[string]bool{}
 		for {
@@ -194,8 +226,8 @@ func (c *codexClient) exchange(prompt agentInput) (string, error) {
 				params["cursor"] = cursor
 			}
 			var page struct {
-				Data       []codexModel `json:"data"`
-				NextCursor *string      `json:"nextCursor"`
+				Data       []Model `json:"data"`
+				NextCursor *string `json:"nextCursor"`
 			}
 			if err := request("model/list", params, &page); err != nil {
 				return "", err
@@ -282,7 +314,7 @@ func (c *codexClient) exchange(prompt agentInput) (string, error) {
 		}
 		var event struct {
 			TokenUsage *struct {
-				Total tokenUsage `json:"total"`
+				Total TokenUsage `json:"total"`
 			} `json:"tokenUsage"`
 			ItemID   string `json:"itemId"`
 			Delta    string `json:"delta"`
@@ -336,19 +368,19 @@ func (c *codexClient) exchange(prompt agentInput) (string, error) {
 }
 
 // Model capabilities come from Codex, including model-specific reasoning levels.
-type codexModel struct {
+type Model struct {
 	Model                     string                  `json:"model"`
 	DisplayName               string                  `json:"displayName"`
 	Hidden                    bool                    `json:"hidden"`
 	IsDefault                 bool                    `json:"isDefault"`
 	DefaultReasoningEffort    string                  `json:"defaultReasoningEffort"`
-	SupportedReasoningEfforts []reasoningEffortOption `json:"supportedReasoningEfforts"`
+	SupportedReasoningEfforts []ReasoningEffortOption `json:"supportedReasoningEfforts"`
 }
-type reasoningEffortOption struct {
+type ReasoningEffortOption struct {
 	ReasoningEffort string `json:"reasoningEffort"`
 }
 
-func (m codexModel) supportsLow() bool {
+func (m Model) SupportsLow() bool {
 	for _, option := range m.SupportedReasoningEfforts {
 		if option.ReasoningEffort == "low" {
 			return true
@@ -356,8 +388,8 @@ func (m codexModel) supportsLow() bool {
 	}
 	return false
 }
-func (c *codexClient) listModels(ctx context.Context) ([]codexModel, error) {
-	var models []codexModel
-	_, err := c.run(ctx, agentInput{ListModels: true, OnModels: func(result []codexModel) { models = result }})
+func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
+	var models []Model
+	_, err := c.Run(ctx, Input{ListModels: true, OnModels: func(result []Model) { models = result }})
 	return models, err
 }

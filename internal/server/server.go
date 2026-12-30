@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bufio"
@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"seachicken/honnyaku/internal/codex"
+	"seachicken/honnyaku/internal/translation"
 )
 
 type document struct {
@@ -70,29 +73,29 @@ type response struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-func serve(input io.Reader, output io.Writer) (int, error) {
-	client := &codexClient{}
-	defer client.close()
-	return serveWithAgent(input, output, client.run, client.listModels)
+func Serve(input io.Reader, output io.Writer) (int, error) {
+	client := codex.NewClient(nil)
+	defer client.Close()
+	return serveWithAgent(input, output, client.Run, client.ListModels)
 }
 
-func serveWithAgent(input io.Reader, output io.Writer, run agent, catalog ...func(context.Context) ([]codexModel, error)) (int, error) {
+func serveWithAgent(input io.Reader, output io.Writer, run codex.Agent, catalog ...func(context.Context) ([]codex.Model, error)) (int, error) {
 	return serveWithCache(input, output, run, &translationCache{}, catalog...)
 }
 
-func serveWithCache(input io.Reader, output io.Writer, run agent, cache *translationCache, catalog ...func(context.Context) ([]codexModel, error)) (int, error) {
+func serveWithCache(input io.Reader, output io.Writer, run codex.Agent, cache *translationCache, catalog ...func(context.Context) ([]codex.Model, error)) (int, error) {
 	reader := bufio.NewReader(input)
 	initialized, shutdown := false, false
 	docs := make(map[string]*document)
 	targetLanguage := "English"
 	model := ""
-	var knownModels []codexModel
+	var knownModels []codex.Model
 	catalogLoaded := false
 	refreshCatalog := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		models, err := catalog[0](ctx)
-		update := modelListUpdate{Models: []codexModel{}}
+		update := modelListUpdate{Models: []codex.Model{}}
 		if err != nil {
 			update.Error = err.Error()
 		} else {
@@ -101,7 +104,7 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 			update.Models = models
 			if model == "" {
 				for _, available := range models {
-					if available.Model != "" && !available.Hidden && available.supportsLow() {
+					if available.Model != "" && !available.Hidden && available.SupportsLow() {
 						if model == "" || available.IsDefault {
 							model = available.Model
 						}
@@ -131,14 +134,14 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 				instructionKeys[source] = key
 			}
 		}
-		var candidates []translationUnit
+		var candidates []translation.Unit
 		if params.Ranges == nil {
-			candidates = groupedTranslationUnits(translationUnits(doc.text))
+			candidates = translation.GroupUnits(translation.Units(doc.text))
 		} else {
-			candidates = rangedGroupedTranslationUnits(doc.text, *params.Ranges)
+			candidates = translation.RangedGroupedUnits(doc.text, *params.Ranges)
 		}
 		cached := []unitTranslation{}
-		var units []translationUnit
+		var units []translation.Unit
 		entries := cache.entries(uri, targetLanguage)
 		for _, unit := range candidates {
 			inWindow := unit.Range.End.Line >= params.StartLine && unit.Range.Start.Line < params.EndLine
@@ -160,11 +163,11 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 		}
 		update := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Translations: cached}
 		var usageErr error
-		withUsage := func(ctx context.Context, input agentInput) (string, error) {
+		withUsage := func(ctx context.Context, input codex.Input) (string, error) {
 			if len(catalog) > 0 {
 				supported := false
 				for _, available := range knownModels {
-					if available.Model == model && available.supportsLow() {
+					if available.Model == model && available.SupportsLow() {
 						supported = true
 						break
 					}
@@ -180,9 +183,9 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 					usageErr = writeMessage(output, notification[reasoningEffortUpdate]{"2.0", "honnyaku/reasoningEffort", reasoningEffortUpdate{URI: uri, ReasoningEffort: effort}})
 				}
 			}
-			input.OnTokenUsage = func(usage tokenUsage) {
+			input.OnTokenUsage = func(usage codex.TokenUsage) {
 				if usageErr == nil {
-					usageErr = writeMessage(output, notification[tokenUsage]{"2.0", "honnyaku/tokenUsage", usage})
+					usageErr = writeMessage(output, notification[codex.TokenUsage]{"2.0", "honnyaku/tokenUsage", usage})
 				}
 			}
 			return run(ctx, input)
@@ -196,12 +199,12 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 			if err := writeMessage(output, notification[translationUpdate]{"2.0", "honnyaku/translations", pending}); err != nil {
 				return err
 			}
-			lines := make([]translationLine, len(units))
+			lines := make([]translation.Line, len(units))
 			for i, unit := range units {
-				lines[i] = translationLine{Line: unit.Range.Start.Line, Character: unit.Range.Start.Character, Text: unit.Text}
+				lines[i] = translation.Line{Line: unit.Range.Start.Line, Character: unit.Range.Start.Character, Text: unit.Text}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-			translated, err := translate(ctx, translationParams{Lines: lines, TargetLanguage: targetLanguage, Instructions: instructions}, func(lines []translationLine) {
+			translated, err := translation.Translate(ctx, translation.Params{Lines: lines, TargetLanguage: targetLanguage, Instructions: instructions}, func(lines []translation.Line) {
 				if usageErr != nil {
 					return
 				}
@@ -233,7 +236,7 @@ func serveWithCache(input io.Reader, output io.Writer, run agent, cache *transla
 				item := unitTranslation{Range: unit.Range, SourceText: unit.Text}
 				if err != nil {
 					item.Error = err.Error()
-					var invalid *translationValidationError
+					var invalid *translation.ValidationError
 					if errors.As(err, &invalid) {
 						cache.reject(uri, targetLanguage, unit.Text, item.Error)
 					}
@@ -382,7 +385,7 @@ messages:
 					break
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				_, err := run(ctx, agentInput{ReadThreadID: params.ThreadID, OnResponses: func(messages []string) { result = messages }})
+				_, err := run(ctx, codex.Input{ReadThreadID: params.ThreadID, OnResponses: func(messages []string) { result = messages }})
 				cancel()
 				if err != nil {
 					failure = &rpcError{-32001, err.Error()}
@@ -406,7 +409,7 @@ messages:
 					break
 				}
 				if params.Ranges != nil {
-					if err := validateTranslationRanges(params.TextDocument.Text, *params.Ranges); err != nil {
+					if err := translation.ValidateRanges(params.TextDocument.Text, *params.Ranges); err != nil {
 						failure = &rpcError{-32602, err.Error()}
 						break
 					}
@@ -476,10 +479,10 @@ func readMessage(reader *bufio.Reader) ([]byte, error) {
 }
 
 type unitTranslation struct {
-	Range      textRange `json:"range"`
-	SourceText string    `json:"sourceText"`
-	Text       string    `json:"text"`
-	Error      string    `json:"error,omitempty"`
+	Range      translation.Range `json:"range"`
+	SourceText string            `json:"sourceText"`
+	Text       string            `json:"text"`
+	Error      string            `json:"error,omitempty"`
 }
 type translationUpdate struct {
 	URI            string            `json:"uri"`
@@ -504,8 +507,8 @@ type documentParams struct {
 		Text       string `json:"text"`
 	} `json:"textDocument"`
 	ContentChanges []struct {
-		Range *textRange `json:"range"`
-		Text  string     `json:"text"`
+		Range *translation.Range `json:"range"`
+		Text  string             `json:"text"`
 	} `json:"contentChanges"`
 }
 
@@ -525,8 +528,8 @@ type reasoningEffortUpdate struct {
 }
 
 type modelListUpdate struct {
-	Models []codexModel `json:"models"`
-	Error  string       `json:"error,omitempty"`
+	Models []codex.Model `json:"models"`
+	Error  string        `json:"error,omitempty"`
 }
 
 // The client owns persistence and seeds this per-process memory cache on initialization.
@@ -605,11 +608,11 @@ func (c *translationCache) importTranslation(uri, language, source, translated s
 	}
 }
 
-func (c *translationCache) selectUnits(uri, language, source string) ([]unitTranslation, []translationUnit) {
+func (c *translationCache) selectUnits(uri, language, source string) ([]unitTranslation, []translation.Unit) {
 	entries := c.entries(uri, language)
-	all := groupedTranslationUnits(translationUnits(source))
+	all := translation.GroupUnits(translation.Units(source))
 	cached := []unitTranslation{}
-	var missing []translationUnit
+	var missing []translation.Unit
 	for _, unit := range all {
 		if text, ok := entries[unit.Text]; ok {
 			cached = append(cached, unitTranslation{Range: unit.Range, SourceText: unit.Text, Text: text})
@@ -634,7 +637,7 @@ type visibleTranslationParams struct {
 		Text    string `json:"text"`
 	} `json:"textDocument"`
 	lineWindow
-	Ranges       *[]textRange `json:"ranges"`
-	Instructions string       `json:"instructions"`
-	Force        bool         `json:"force"`
+	Ranges       *[]translation.Range `json:"ranges"`
+	Instructions string               `json:"instructions"`
+	Force        bool                 `json:"force"`
 }

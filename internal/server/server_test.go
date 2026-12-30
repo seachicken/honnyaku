@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bufio"
@@ -10,6 +10,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"seachicken/honnyaku/internal/codex"
+	"seachicken/honnyaku/internal/translation"
 )
 
 func Test_Lifecycle(t *testing.T) {
@@ -23,7 +26,7 @@ func Test_Lifecycle(t *testing.T) {
 	for _, message := range messages {
 		fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
 	}
-	code, err := serveWithAgent(&input, &output, func(_ context.Context, input agentInput) (string, error) {
+	code, err := serveWithAgent(&input, &output, func(_ context.Context, input codex.Input) (string, error) {
 		t.Fatal("unexpected inference")
 		return "", nil
 	})
@@ -58,7 +61,7 @@ func Test_Lifecycle(t *testing.T) {
 func Test_ExitWithoutShutdown(t *testing.T) {
 	message := `{"jsonrpc":"2.0","method":"exit"}`
 	input := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(message), message)
-	code, err := serve(bytes.NewBufferString(input), &bytes.Buffer{})
+	code, err := Serve(bytes.NewBufferString(input), &bytes.Buffer{})
 	if code != 1 || err != nil {
 		t.Fatalf("serve = %d, %v; want 1, nil", code, err)
 	}
@@ -86,7 +89,7 @@ func Test_VisibleTranslationLSP(t *testing.T) {
 		fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
 	}
 	calls := 0
-	code, err := serveWithAgent(&input, &output, func(_ context.Context, input agentInput) (string, error) {
+	code, err := serveWithAgent(&input, &output, func(_ context.Context, input codex.Input) (string, error) {
 		calls++
 		effort := "medium"
 		input.OnReasoningEffort(&effort)
@@ -96,11 +99,11 @@ func Test_VisibleTranslationLSP(t *testing.T) {
 		if input.DocumentURI != "file:///a.md" {
 			t.Fatalf("unexpected document URI: %q", input.DocumentURI)
 		}
-		var params translationParams
+		var params translation.Params
 		if err := json.Unmarshal([]byte(input.Text), &params); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(params, translationParams{Lines: []translationLine{{Line: 0, Text: "unchanged"}, {Line: 2, Text: "日本語😀"}, {Line: 4, Text: "追加"}}, TargetLanguage: "French"}) {
+		if !reflect.DeepEqual(params, translation.Params{Lines: []translation.Line{{Line: 0, Text: "unchanged"}, {Line: 2, Text: "日本語😀"}, {Line: 4, Text: "追加"}}, TargetLanguage: "French"}) {
 			t.Fatalf("unexpected translation input: %+v", params)
 		}
 		return translationReply(t, input, []string{"same", "translated", "added"}), nil
@@ -145,9 +148,9 @@ func Test_VisibleTranslationLSP(t *testing.T) {
 		Params: translationUpdate{
 			URI: "file:///a.md", Version: 2, TargetLanguage: "French",
 			Translations: []unitTranslation{
-				{Range: textRange{position{0, 0}, position{0, 9}}, SourceText: "unchanged", Text: "same"},
-				{Range: textRange{position{2, 0}, position{2, 5}}, SourceText: "日本語😀", Text: "translated"},
-				{Range: textRange{position{4, 0}, position{4, 2}}, SourceText: "追加", Text: "added"},
+				{Range: translation.Range{Start: translation.Position{Line: 0, Character: 0}, End: translation.Position{Line: 0, Character: 9}}, SourceText: "unchanged", Text: "same"},
+				{Range: translation.Range{Start: translation.Position{Line: 2, Character: 0}, End: translation.Position{Line: 2, Character: 5}}, SourceText: "日本語😀", Text: "translated"},
+				{Range: translation.Range{Start: translation.Position{Line: 4, Character: 0}, End: translation.Position{Line: 4, Character: 2}}, SourceText: "追加", Text: "added"},
 			},
 		},
 	}
@@ -168,20 +171,20 @@ func Test_VisibleTranslationLSP(t *testing.T) {
 }
 
 func Test_ModelCatalogSelectionAndRecovery(t *testing.T) {
-	low := []reasoningEffortOption{{ReasoningEffort: "low"}}
+	low := []codex.ReasoningEffortOption{{ReasoningEffort: "low"}}
 	for _, tt := range []struct {
 		name     string
 		selected string
-		models   []codexModel
+		models   []codex.Model
 		failures int
 		want     string
 	}{
-		{"default", "", []codexModel{{Model: "fallback", SupportedReasoningEfforts: low}, {Model: "default", IsDefault: true, SupportedReasoningEfforts: low}}, 0, "default"},
-		{"eligible fallback", "", []codexModel{{Model: "unsupported", IsDefault: true}, {Model: "fallback", SupportedReasoningEfforts: low}}, 0, "fallback"},
-		{"explicit recovery", "chosen", []codexModel{{Model: "chosen", SupportedReasoningEfforts: low}}, 2, "chosen"},
-		{"omitted recovery", "", []codexModel{{Model: "default", IsDefault: true, SupportedReasoningEfforts: low}}, 2, "default"},
-		{"invalid explicit", "missing", []codexModel{{Model: "default", IsDefault: true, SupportedReasoningEfforts: low}}, 0, ""},
-		{"no eligible model", "", []codexModel{{Model: "unsupported", IsDefault: true}}, 0, ""},
+		{"default", "", []codex.Model{{Model: "fallback", SupportedReasoningEfforts: low}, {Model: "default", IsDefault: true, SupportedReasoningEfforts: low}}, 0, "default"},
+		{"eligible fallback", "", []codex.Model{{Model: "unsupported", IsDefault: true}, {Model: "fallback", SupportedReasoningEfforts: low}}, 0, "fallback"},
+		{"explicit recovery", "chosen", []codex.Model{{Model: "chosen", SupportedReasoningEfforts: low}}, 2, "chosen"},
+		{"omitted recovery", "", []codex.Model{{Model: "default", IsDefault: true, SupportedReasoningEfforts: low}}, 2, "default"},
+		{"invalid explicit", "missing", []codex.Model{{Model: "default", IsDefault: true, SupportedReasoningEfforts: low}}, 0, ""},
+		{"no eligible model", "", []codex.Model{{Model: "unsupported", IsDefault: true}}, 0, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var input, output bytes.Buffer
@@ -199,13 +202,13 @@ func Test_ModelCatalogSelectionAndRecovery(t *testing.T) {
 				fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
 			}
 			catalogCalls, runs := 0, 0
-			code, err := serveWithAgent(&input, &output, func(_ context.Context, input agentInput) (string, error) {
+			code, err := serveWithAgent(&input, &output, func(_ context.Context, input codex.Input) (string, error) {
 				runs++
 				if input.Model != tt.want || tt.want == "" {
 					t.Fatalf("unexpected selected model %q", input.Model)
 				}
 				return translationReply(t, input, []string{"translated"}), nil
-			}, func(context.Context) ([]codexModel, error) {
+			}, func(context.Context) ([]codex.Model, error) {
 				catalogCalls++
 				if catalogCalls <= tt.failures {
 					return nil, fmt.Errorf("temporary catalog failure")
@@ -237,9 +240,9 @@ func Test_AppendLineRetranslatesBlockInSameConversation(t *testing.T) {
 	} {
 		fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
 	}
-	var calls []translationParams
-	code, err := serveWithAgent(&input, &output, func(_ context.Context, request agentInput) (string, error) {
-		var params translationParams
+	var calls []translation.Params
+	code, err := serveWithAgent(&input, &output, func(_ context.Context, request codex.Input) (string, error) {
+		var params translation.Params
 		if err := json.Unmarshal([]byte(request.Text), &params); err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +258,7 @@ func Test_AppendLineRetranslatesBlockInSameConversation(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("calls = %+v", calls)
 	}
-	if !reflect.DeepEqual(calls[0].Lines, []translationLine{{Line: 0, Text: "翻訳する行"}}) || !reflect.DeepEqual(calls[1].Lines, []translationLine{{Line: 0, Text: "翻訳する行\n追加の行"}}) {
+	if !reflect.DeepEqual(calls[0].Lines, []translation.Line{{Line: 0, Text: "翻訳する行"}}) || !reflect.DeepEqual(calls[1].Lines, []translation.Line{{Line: 0, Text: "翻訳する行\n追加の行"}}) {
 		t.Fatalf("block was not retranslated: %+v", calls)
 	}
 	encoded, err := json.Marshal(calls[1])
@@ -272,12 +275,12 @@ func Test_AppendLineRetranslatesBlockInSameConversation(t *testing.T) {
 }
 
 func Test_VisibleRequestsReuseWholeBlocksAndRetranslateEdits(t *testing.T) {
-	var calls [][]translationLine
-	run := func(_ context.Context, request agentInput) (string, error) {
+	var calls [][]translation.Line
+	run := func(_ context.Context, request codex.Input) (string, error) {
 		if request.DocumentURI != "file:///a.md" {
 			t.Fatal("file conversation lost")
 		}
-		var params translationParams
+		var params translation.Params
 		if err := json.Unmarshal([]byte(request.Text), &params); err != nil {
 			t.Fatal(err)
 		}
@@ -292,7 +295,7 @@ func Test_VisibleRequestsReuseWholeBlocksAndRetranslateEdits(t *testing.T) {
 		translateUnchanged, translateUnchanged,
 		`{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a.md","version":2},"contentChanges":[{"text":"already\nuntouched\nadded"}]}}`,
 		translateSnapshot(2, "already\nuntouched\nadded"))
-	if !reflect.DeepEqual(calls, [][]translationLine{{{Line: 0, Text: "already\nuntouched"}}, {{Line: 0, Text: "already\nuntouched\nadded"}}}) {
+	if !reflect.DeepEqual(calls, [][]translation.Line{{{Line: 0, Text: "already\nuntouched"}}, {{Line: 0, Text: "already\nuntouched\nadded"}}}) {
 		t.Fatalf("unexpected inference: %+v", calls)
 	}
 	if !updates[0].Pending || len(updates[0].Translations) != 1 {
@@ -309,7 +312,7 @@ func Test_VisibleRequestsReuseWholeBlocksAndRetranslateEdits(t *testing.T) {
 
 func Test_ClientRestoresResultsIntoNewServerWithoutInferenceOnOpen(t *testing.T) {
 	calls := 0
-	saved := runCacheSession(t, &translationCache{}, func(_ context.Context, input agentInput) (string, error) {
+	saved := runCacheSession(t, &translationCache{}, func(_ context.Context, input codex.Input) (string, error) {
 		calls++
 		return translationReply(t, input, []string{"訳文の前半\n訳文の後半"}), nil
 	}, initializeEnglish, openUnchanged, translateUnchanged)
@@ -324,7 +327,7 @@ func Test_ClientRestoresResultsIntoNewServerWithoutInferenceOnOpen(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	updates := runCacheSession(t, &translationCache{}, func(_ context.Context, input agentInput) (string, error) {
+	updates := runCacheSession(t, &translationCache{}, func(_ context.Context, input codex.Input) (string, error) {
 		t.Fatal("client-supplied cached results must not invoke inference")
 		return "", nil
 	}, string(initialized), openUnchanged, translateUnchanged)
@@ -336,7 +339,7 @@ func Test_ClientRestoresResultsIntoNewServerWithoutInferenceOnOpen(t *testing.T)
 	}
 	// With no client-supplied state, another process has no saved results to read.
 	calls = 0
-	runCacheSession(t, &translationCache{}, func(_ context.Context, input agentInput) (string, error) {
+	runCacheSession(t, &translationCache{}, func(_ context.Context, input codex.Input) (string, error) {
 		calls++
 		return translationReply(t, input, []string{"訳文の前半\n訳文の後半"}), nil
 	}, initializeEnglish, openUnchanged, translateUnchanged)
@@ -347,7 +350,7 @@ func Test_ClientRestoresResultsIntoNewServerWithoutInferenceOnOpen(t *testing.T)
 
 func Test_OnlySuccessfulTranslationsAreCachedAndFailuresRetryOnRequest(t *testing.T) {
 	calls := 0
-	updates := runCacheSession(t, &translationCache{}, func(_ context.Context, input agentInput) (string, error) {
+	updates := runCacheSession(t, &translationCache{}, func(_ context.Context, input codex.Input) (string, error) {
 		calls++
 		if calls == 1 {
 			return "", fmt.Errorf("temporary failure")
@@ -365,7 +368,7 @@ func Test_OnlySuccessfulTranslationsAreCachedAndFailuresRetryOnRequest(t *testin
 func Test_LegacyInitializationImportsTranslationsWithoutOverwritingNewerCache(t *testing.T) {
 	cache := &translationCache{}
 	cache.remember("file:///a.md", "English", "already", "newer")
-	updates := runCacheSession(t, cache, func(_ context.Context, input agentInput) (string, error) {
+	updates := runCacheSession(t, cache, func(_ context.Context, input codex.Input) (string, error) {
 		t.Fatal("migrated results must not invoke the agent")
 		return "", nil
 	}, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":{"initialTranslations":[{"uri":"file:/a.md","targetLanguage":"English","translations":[{"sourceText":"already","text":"old"},{"sourceText":"untouched","text":"migrated"}]}]}}}`,
@@ -391,7 +394,7 @@ func Test_CacheIsSeparatedByFileAndTargetLanguage(t *testing.T) {
 
 func Test_LatestLegacyResultWinsAndFailedOrPendingResultsDoNotBecomeCached(t *testing.T) {
 	cache := &translationCache{}
-	updates := runCacheSession(t, cache, func(_ context.Context, input agentInput) (string, error) {
+	updates := runCacheSession(t, cache, func(_ context.Context, input codex.Input) (string, error) {
 		t.Fatal("initialization and open must not run inference")
 		return "", nil
 	}, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":{"initialTranslations":[{"uri":"file:///a.md","targetLanguage":"English","translations":[{"sourceText":"already","text":"old"}]},{"uri":"file:///a.md","targetLanguage":"English","translations":[{"sourceText":"already","text":"latest"},{"sourceText":"untouched","error":"failed"}]},{"uri":"file:///a.md","targetLanguage":"English","pending":true,"translations":[{"sourceText":"untouched","text":""}]}]}}}`,
@@ -415,9 +418,9 @@ func Test_LegacyParagraphCacheInvalidatesWhenExtended(t *testing.T) {
 }
 
 func Test_ViewportTranslationIncludesWholeIntersectingBlocks(t *testing.T) {
-	var calls [][]translationLine
-	run := func(_ context.Context, request agentInput) (string, error) {
-		var params translationParams
+	var calls [][]translation.Line
+	run := func(_ context.Context, request codex.Input) (string, error) {
+		var params translation.Params
 		if err := json.Unmarshal([]byte(request.Text), &params); err != nil {
 			t.Fatal(err)
 		}
@@ -444,7 +447,7 @@ func Test_ViewportTranslationIncludesWholeIntersectingBlocks(t *testing.T) {
 		request(6, 1, 0, 2, "already\nuntouched"), // stale snapshot must not replace v2
 		saveNotification,
 	)
-	if !reflect.DeepEqual(calls, [][]translationLine{{{Line: 0, Text: "already\nuntouched"}}, {{Line: 0, Text: "edited\nuntouched"}}}) {
+	if !reflect.DeepEqual(calls, [][]translation.Line{{{Line: 0, Text: "already\nuntouched"}}, {{Line: 0, Text: "edited\nuntouched"}}}) {
 		t.Fatalf("calls: %+v", calls)
 	}
 	var completed []translationUpdate
@@ -466,7 +469,7 @@ func Test_ViewportTranslationIncludesWholeIntersectingBlocks(t *testing.T) {
 
 func Test_ViewportTranslationRejectsInvalidWindows(t *testing.T) {
 	for _, window := range []string{`"startLine":-1,"endLine":2`, `"startLine":2,"endLine":2`, `"startLine":4,"endLine":1`} {
-		runCacheSession(t, &translationCache{}, func(_ context.Context, input agentInput) (string, error) {
+		runCacheSession(t, &translationCache{}, func(_ context.Context, input codex.Input) (string, error) {
 			t.Fatal("invalid window invoked inference")
 			return "", nil
 		},
@@ -491,7 +494,7 @@ func Test_ClearTranslationCache(t *testing.T) {
 		fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
 	}
 	calls := 0
-	_, err := serveWithAgent(&input, &output, func(_ context.Context, in agentInput) (string, error) {
+	_, err := serveWithAgent(&input, &output, func(_ context.Context, in codex.Input) (string, error) {
 		calls++
 		if in.DocumentURI != "file:///a.md" {
 			t.Fatalf("unexpected document: %s", in.DocumentURI)
@@ -509,7 +512,7 @@ func Test_ClearTranslationCache(t *testing.T) {
 
 func Test_ServerStreamsValidatedLinesButDoesNotCacheFailedResponse(t *testing.T) {
 	cache := &translationCache{}
-	updates := runCacheSession(t, cache, func(_ context.Context, input agentInput) (string, error) {
+	updates := runCacheSession(t, cache, func(_ context.Context, input codex.Input) (string, error) {
 		if input.OnTextDelta != nil {
 			input.OnTextDelta(`{"lines":[{"line":0,"character":0,"text":"first\nsecond"},`)
 		}
@@ -523,7 +526,7 @@ func Test_ServerStreamsValidatedLinesButDoesNotCacheFailedResponse(t *testing.T)
 	}
 }
 
-func runCacheSession(t *testing.T, cache *translationCache, run agent, messages ...string) []translationUpdate {
+func runCacheSession(t *testing.T, cache *translationCache, run codex.Agent, messages ...string) []translationUpdate {
 	t.Helper()
 	var input, output bytes.Buffer
 	for _, message := range messages {
@@ -577,14 +580,14 @@ func Test_InvalidLayoutStopsUntilSourceChangesOrRetranslate(t *testing.T) {
 				p := m["params"].(map[string]any)
 				p["startLine"], p["endLine"] = start, end
 				if ranged {
-					p["ranges"] = []textRange{{position{0, 0}, position{1, len(strings.Split(text, "\n")[1])}}}
+					p["ranges"] = []translation.Range{{Start: translation.Position{Line: 0, Character: 0}, End: translation.Position{Line: 1, Character: len(strings.Split(text, "\n")[1])}}}
 				}
 				b, _ := json.Marshal(m)
 				return string(b)
 			}
 			calls := 0
 			cache := &translationCache{}
-			runCacheSession(t, cache, func(_ context.Context, in agentInput) (string, error) {
+			runCacheSession(t, cache, func(_ context.Context, in codex.Input) (string, error) {
 				calls++
 				return translationReply(t, in, []string{" "}), nil
 			}, initializeEnglish, openUnchanged,
@@ -608,27 +611,6 @@ func Test_InvalidLayoutStopsUntilSourceChangesOrRetranslate(t *testing.T) {
 	}
 }
 
-func TestReadThreadResponses(t *testing.T) {
-	var requests bytes.Buffer
-	reply := `{"id":1,"result":{"thread":{"id":"selected","turns":[{"items":[{"type":"userMessage","text":"prompt"},{"type":"agentMessage","text":"one"},{"type":"commandExecution","text":"output"}]},{"items":[{"type":"agentMessage","text":"two"}]}]}}}`
-	client := codexClient{initialized: true, encoder: json.NewEncoder(&requests), decoder: json.NewDecoder(strings.NewReader(reply))}
-	var messages []string
-	_, err := client.exchange(agentInput{ReadThreadID: "selected", OnResponses: func(result []string) { messages = result }})
-	if err != nil || !reflect.DeepEqual(messages, []string{"one", "two"}) {
-		t.Fatalf("read = %v, %v", messages, err)
-	}
-	var request struct {
-		Method string
-		Params struct {
-			ThreadID     string
-			IncludeTurns bool
-		}
-	}
-	if err := json.Unmarshal(requests.Bytes(), &request); err != nil || request.Method != "thread/read" || request.Params.ThreadID != "selected" || !request.Params.IncludeTurns {
-		t.Fatalf("unexpected request: %s", requests.Bytes())
-	}
-}
-
 func Test_ChangingTranslationInstructionsInvalidatesCache(t *testing.T) {
 	const text = "first\n\nsecond"
 	const instructions = "Translate quoted passages."
@@ -647,9 +629,9 @@ func Test_ChangingTranslationInstructionsInvalidatesCache(t *testing.T) {
 		}
 		return string(data)
 	}
-	var calls []translationParams
-	run := func(_ context.Context, input agentInput) (string, error) {
-		var params translationParams
+	var calls []translation.Params
+	run := func(_ context.Context, input codex.Input) (string, error) {
+		var params translation.Params
 		if err := json.Unmarshal([]byte(input.Text), &params); err != nil {
 			t.Fatal(err)
 		}
@@ -681,4 +663,24 @@ func Test_ChangingTranslationInstructionsInvalidatesCache(t *testing.T) {
 	if updates[len(updates)-3].InstructionKey != "" {
 		t.Fatalf("unexpected instruction keys: %+v", updates)
 	}
+}
+
+func translationReply(t *testing.T, input codex.Input, texts []string) string {
+	t.Helper()
+	var params translation.Params
+	if err := json.Unmarshal([]byte(input.Text), &params); err != nil {
+		t.Fatal(err)
+	}
+	lines := params.Lines
+	if len(texts) != len(lines) {
+		t.Fatalf("reply has %d texts for %d input lines", len(texts), len(lines))
+	}
+	for i := range lines {
+		lines[i].Text = texts[i]
+	}
+	data, err := json.Marshal(map[string]any{"lines": lines})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
