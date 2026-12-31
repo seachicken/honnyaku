@@ -15,15 +15,26 @@ func TestTranslationConfig(t *testing.T) {
 	if err != nil || config.resolveTarget() != "auto:ja" {
 		t.Fatalf("defaults: %+v, %v", config, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("# Shared translation settings\nmodel: test-model\npreferredLanguage: fr\ntargetLanguage: Preferred\n"), 0600); err != nil {
+	if got, want := string(data), "model: \"\"\npreferredLanguage: ja\ntargetLanguage: Auto\n"; got != want {
+		t.Fatalf("generated config: %q, want %q", got, want)
+	}
+	existing := "model: test-model\npreferredLanguage: fr\ntargetLanguage: Preferred\n"
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
 		t.Fatal(err)
 	}
 	config, err = loadTranslationConfig()
 	if err != nil || config.Model != "test-model" || config.resolveTarget() != "fr" {
 		t.Fatalf("config: %+v, %v", config, err)
+	}
+	if err := createTranslationConfig(path, translationConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != existing {
+		t.Fatalf("existing config changed: %q, %v", data, err)
 	}
 	config.TargetLanguage = "Auto"
 	if got := config.resolveTarget(); got != "auto:fr" {

@@ -28,7 +28,10 @@ func loadTranslationConfig() (translationConfig, error) {
 	path := filepath.Join(home, ".config", "honnyaku", "config.yaml")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return config, nil
+		if err := createTranslationConfig(path, config); err != nil {
+			return config, fmt.Errorf("create %s: %w", path, err)
+		}
+		data, err = os.ReadFile(path)
 	}
 	if err != nil {
 		return config, err
@@ -46,6 +49,34 @@ func loadTranslationConfig() (translationConfig, error) {
 		config.TargetLanguage = "Auto"
 	}
 	return config, nil
+}
+
+func createTranslationConfig(path string, config translationConfig) error {
+	data, err := yaml.Marshal(config)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	// Publish the complete file without replacing an existing configuration.
+	if err := os.Link(file.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 // Auto carries the preferred language until the first translation resolves it.
