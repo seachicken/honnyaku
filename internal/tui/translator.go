@@ -16,6 +16,7 @@ type cliTranslator struct {
 	config        translationConfig
 	cache         *cliCache
 	onTranslate   func([]translation.Unit)
+	instructions  string
 }
 
 func (s *cliTranslator) selectModel(ctx context.Context) error {
@@ -54,6 +55,13 @@ func (s *cliTranslator) selectModel(ctx context.Context) error {
 	s.config.Model = selected
 	s.modelSelected = true
 	return nil
+}
+
+func (s *cliTranslator) effectiveInstructions(base string) string {
+	if s.instructions == "" {
+		return base
+	}
+	return base + "\n" + s.instructions
 }
 
 func (s *cliTranslator) translateUnits(ctx context.Context, uri, target, instructions string, units []translation.Unit) ([]string, error) {

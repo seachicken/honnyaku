@@ -66,13 +66,14 @@ func TestWatchSessionHistoryStopsAndReadsFinalResponse(t *testing.T) {
 	defer cancel()
 	checks := 0
 	closed := false
-	var sources []string
+	var sources, targets []string
+	const final = "最後の応答です。すべての翻訳を英語に切り替えます。"
 	view := sessionTranslator{threadID: "thread-a", cliTranslator: cliTranslator{config: translationConfig{PreferredLanguage: "ja", TargetLanguage: "Auto", Model: "model-a"}, modelSelected: true, cache: newCLICache("sessions", "thread-a", io.Discard)}}
 	view.run = func(_ context.Context, input codex.Input) (string, error) {
 		if input.ReadThreadID != "" {
 			responses := []string{"Current response"}
 			if closed {
-				responses = append(responses, "Final response")
+				responses = append(responses, final)
 			}
 			input.OnResponses(responses)
 			return "", nil
@@ -81,6 +82,7 @@ func TestWatchSessionHistoryStopsAndReadsFinalResponse(t *testing.T) {
 		if err := json.Unmarshal([]byte(input.Text), &params); err != nil {
 			t.Fatal(err)
 		}
+		targets = append(targets, params.TargetLanguage)
 		for i := range params.Lines {
 			sources = append(sources, params.Lines[i].Text)
 			params.Lines[i].Text = "translated " + params.Lines[i].Text
@@ -99,10 +101,11 @@ func TestWatchSessionHistoryStopsAndReadsFinalResponse(t *testing.T) {
 	history := newSessionHistory()
 	err := watchSessionHistory(ctx, &view, history.viewport, func(responses []string) {
 		history.setResponses(responses)
+		history.setTarget(view.config.resolveTarget(strings.Join(responses, "\n\n")))
 		history.layout(80, 0)
 		history.request(0, len(history.rows))
 	}, history.applyTranslations, io.Discard, 10*time.Millisecond, findActive)
-	if err != nil || checks != 2 || !slices.Equal(sources, []string{"Current response", "Final response"}) || !strings.Contains(history.translations["Final response"], "translated") {
-		t.Fatalf("checks=%d sources=%v translations=%v err=%v", checks, sources, history.translations, err)
+	if err != nil || checks != 2 || !slices.Equal(sources, []string{"Current response", "Current response", final}) || !slices.Equal(targets, []string{"ja", "en"}) || !strings.Contains(history.translations[final], "translated") {
+		t.Fatalf("checks=%d sources=%v targets=%v translations=%v err=%v", checks, sources, targets, history.translations, err)
 	}
 }

@@ -157,8 +157,8 @@ func TestTUIShimmersOnlyDuringRealTranslation(t *testing.T) {
 	})
 	// Watching the same unchanged file again should use the cache, without a
 	// second translation request or a busy animation.
-	command("/stop")
-	waitFor(func() bool { return ui.source == nil })
+	command("/session")
+	waitFor(func() bool { return ui.source == nil && strings.Contains(ui.statusText, "No Running Codex sessions") })
 	command("/file sample.txt")
 	waitFor(func() bool {
 		return ui.source != nil && !ui.translating && strings.Contains(ui.previewText, "翻訳済み")

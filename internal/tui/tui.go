@@ -64,6 +64,7 @@ type honnyakuTUI struct {
 	sessionPickerChoices []tuiChoice
 	pickerWatching       bool
 	config               translationConfig
+	instructions         map[string]string
 	cwd                  string
 	source               *tuiSource
 	picker               bool
@@ -115,7 +116,7 @@ func Run(ctx context.Context) (int, error) {
 	return 0, nil
 }
 
-var tuiCommands = []string{"/session", "/file", "/target", "/model", "/stop", "/help", "/quit"}
+var tuiCommands = []string{"/session", "/file", "/target", "/model", "/retry", "/instructions", "/help", "/quit"}
 var tuiTargetCodes = []string{"Auto", "Preferred", "ja", "en", "ar", "de", "es", "fr", "it", "ko", "pt", "ru", "zh-Hans", "zh-Hant"}
 var tuiLanguageNames = map[string]string{
 	"ar": "العربية", "de": "Deutsch", "en": "English", "es": "Español",
@@ -209,11 +210,11 @@ func newHonnyakuTUI(parent context.Context, config translationConfig, cwd string
 	ctx, cancel := context.WithCancel(parent)
 	u := &honnyakuTUI{
 		config: config, cwd: cwd, ctx: ctx, cancel: cancel, updates: make(chan func(), 64),
-		newAgent: newAgent, findActive: findActive, follow: true,
+		newAgent: newAgent, findActive: findActive, follow: true, instructions: make(map[string]string),
 	}
 	u.refreshHeader()
 	u.previewText = "Choose a translation source.\n\n/session    Running Codex sessions\n/file       Text file path\n\nYou can also enter /session ID or /file PATH."
-	u.setStatus("/target CODE: language   /model: model   /stop: stop watching   Ctrl+C: quit")
+	u.setStatus("/target CODE: language   /model: model   Ctrl+C: quit")
 	return u
 }
 
@@ -301,14 +302,20 @@ func (u *honnyakuTUI) refreshHeader() {
 	target := u.config.TargetLanguage
 	if strings.EqualFold(target, "Preferred") {
 		target = u.preferredTargetLabel()
+	} else if strings.EqualFold(target, "Auto") && u.source != nil && u.history != nil && u.history.target != "" {
+		target = "Auto (" + strings.ToUpper(u.history.target) + ")"
 	}
 	u.headerText = fmt.Sprintf("Honnyaku  |  %s\nTarget: %s · Model: %s", terminalText(source), target, terminalText(model))
+	if u.currentInstructions() != "" {
+		u.headerText += " · Instructions active"
+	}
 }
 
 func (u *honnyakuTUI) command(line string) {
 	if u.closing {
 		return
 	}
+	hasArgument := strings.ContainsAny(strings.TrimLeftFunc(line, unicode.IsSpace), " \t")
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return
@@ -348,10 +355,23 @@ func (u *honnyakuTUI) command(line string) {
 		} else {
 			u.setModel(value)
 		}
-	case "/stop":
-		u.stopWatching()
+	case "/retry":
+		if value != "" {
+			u.setInstructions(value)
+		} else {
+			u.retranslate()
+		}
+	case "/instructions":
+		if u.source == nil {
+			u.setStatus("Choose /session or /file first.")
+		} else if !hasArgument {
+			u.editCommand("/instructions " + u.currentInstructions())
+			u.setStatus("Edit translation instructions · Enter apply · Clear text to remove")
+		} else {
+			u.setInstructions(value)
+		}
 	case "/help":
-		u.setStatus("/session [ID] · /file [PATH] · /target CODE · /model [MODEL] · /stop · /quit")
+		u.setStatus("/session [ID] · /file [PATH] · /target CODE · /model [MODEL] · /retry · /instructions · /quit")
 	case "/quit", "/exit", "/q":
 		u.quit()
 	default:
@@ -517,7 +537,19 @@ func (u *honnyakuTUI) sessionChoices(sessions []codex.Session) []tuiChoice {
 }
 
 func (u *honnyakuTUI) pickSession(id string) {
+	var previous <-chan struct{}
+	if id == "" {
+		u.stopWatching()
+		previous = u.watchDone
+	}
 	u.query("Running Codex sessions", id != "", func(ctx context.Context, run codex.Agent) ([]tuiChoice, error) {
+		if previous != nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-previous:
+			}
+		}
 		active, err := u.findActive(ctx)
 		if err != nil {
 			return nil, err
@@ -706,11 +738,42 @@ func (u *honnyakuTUI) stopWatching() {
 	if u.history != nil {
 		u.history.viewport = nil
 	}
+	u.history = nil
+	u.previewText = "Choose /session or /file."
+	u.scrollRow = 0
 	u.refreshHeader()
-	u.setStatus("Stopped. Choose /session or /file.")
+	u.setStatus("Choose /session or /file.")
+}
+
+func (u *honnyakuTUI) currentInstructions() string {
+	if u.source == nil {
+		return ""
+	}
+	return u.instructions[u.source.kind+":"+u.source.id]
+}
+
+func (u *honnyakuTUI) setInstructions(value string) {
+	if u.source == nil {
+		u.setStatus("Choose /session or /file first.")
+		return
+	}
+	u.instructions[u.source.kind+":"+u.source.id] = strings.TrimSpace(value)
+	u.retranslate()
+}
+
+func (u *honnyakuTUI) retranslate() {
+	if u.source == nil {
+		u.setStatus("Choose /session or /file first.")
+		return
+	}
+	u.watchSource(*u.source, true)
 }
 
 func (u *honnyakuTUI) startWatching(source tuiSource) {
+	u.watchSource(source, false)
+}
+
+func (u *honnyakuTUI) watchSource(source tuiSource, refresh bool) {
 	if u.closing {
 		return
 	}
@@ -742,6 +805,7 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 		// invalidates translated text, not the user's scroll position.
 		history.rows = previousHistory.rows
 		history.setResponses(previousHistory.responses)
+		history.setTarget(u.config.resolveTarget(strings.Join(history.responses, "\n\n")))
 	}
 	u.history = history
 	if !sameSource {
@@ -750,8 +814,9 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 		u.scrollRow = 0
 	}
 	u.refreshHeader()
-	u.setStatus("Watching · Ctrl+C to quit · /stop to detach")
+	u.setStatus("Watching · h: sessions · /retry · /instructions")
 	config := u.config
+	instructions := u.currentInstructions()
 	u.workers.Add(1)
 	go func() {
 		defer u.workers.Done()
@@ -804,7 +869,9 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 		}
 		var err error
 		if source.kind == "session" {
-			translator := sessionTranslator{threadID: source.id, cliTranslator: cliTranslator{run: run, config: config, cache: newCLICache("sessions", source.id, stderr), onTranslate: activity}}
+			cache := newCLICache("sessions", source.id, stderr)
+			cache.refresh = refresh
+			translator := sessionTranslator{threadID: source.id, cliTranslator: cliTranslator{run: run, config: config, cache: cache, onTranslate: activity, instructions: instructions}}
 			err = watchSessionHistory(ctx, &translator, viewport, func(responses []string) {
 				u.post(ctx, func() {
 					if u.closing || generation != u.generation {
@@ -812,6 +879,8 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 					}
 					newResponses := len(responses) > len(history.responses)
 					history.setResponses(responses)
+					history.setTarget(config.resolveTarget(strings.Join(responses, "\n\n")))
+					u.refreshHeader()
 					if newResponses && !u.follow {
 						u.setStatus("New responses · G to follow latest")
 					}
@@ -822,19 +891,23 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 						return
 					}
 					history.applyTranslations(translations)
-					u.setStatus("Watching · G to follow latest · /stop to detach")
+					u.setStatus("Watching · h: sessions · G: follow latest · /retry")
 				})
 			}, stderr, time.Second, u.findActive)
 		} else {
 			file := watchedTextFile{path: source.id, parentInfo: source.parentInfo}
 			if _, err = file.refresh(true); err == nil {
-				translator := cliTranslator{run: run, config: config, cache: newCLICache("files", source.id, stderr), onTranslate: activity}
+				cache := newCLICache("files", source.id, stderr)
+				cache.refresh = refresh
+				translator := cliTranslator{run: run, config: config, cache: cache, onTranslate: activity, instructions: instructions}
 				err = watchFile(ctx, &file, &translator, stderr, 250*time.Millisecond, func(source string) {
 					u.post(ctx, func() {
 						if u.closing || generation != u.generation {
 							return
 						}
 						history.setResponses([]string{source})
+						history.setTarget(config.resolveTarget(source))
+						u.refreshHeader()
 					})
 				}, func(source, text string) {
 					u.post(ctx, func() {
@@ -842,7 +915,7 @@ func (u *honnyakuTUI) startWatching(source tuiSource) {
 							return
 						}
 						history.applyFileTranslation(source, text)
-						u.setStatus("Watching · Ctrl+C to quit · /stop to detach")
+						u.setStatus("Watching · h: sessions · /retry · /instructions")
 					})
 				})
 			}

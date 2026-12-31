@@ -130,6 +130,8 @@ func (u *honnyakuTUI) handleKey(event *tcell.EventKey) {
 		case 'h':
 			if u.picker {
 				u.closePicker()
+			} else if u.source != nil {
+				u.pickSession("")
 			}
 		case 'l':
 			u.selectChoice()
@@ -145,6 +147,15 @@ func (u *honnyakuTUI) editKey(event *tcell.EventKey) {
 	switch event.Key() {
 	case tcell.KeyEnter:
 		text := string(u.inputText)
+		// Enter confirms the highlighted language or model, even if the
+		// user navigated the suggestions without pressing Tab first.
+		if len(u.completionMatches) > 0 {
+			if _, target := commandArgument(text, "/target"); target && text != "/target" {
+				text = u.completionMatches[u.completionIndex]
+			} else if _, model := commandArgument(text, "/model"); model && text != "/model" {
+				text = u.completionMatches[u.completionIndex]
+			}
+		}
 		u.inputText = nil
 		u.inputCursor = 0
 		u.inputFocused = false

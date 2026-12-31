@@ -29,6 +29,7 @@ func TestTUISwitchesFileAndSessionAndStopsWatchers(t *testing.T) {
 	opened, closed := 0, 0
 	fileClosed := false
 	var sessionStartedBeforeFileClosed bool
+	var translationRequests int
 	newAgent := func() (codex.Agent, func()) {
 		mu.Lock()
 		opened++
@@ -53,8 +54,15 @@ func TestTUISwitchesFileAndSessionAndStopsWatchers(t *testing.T) {
 					if err := json.Unmarshal([]byte(input.Text), &params); err != nil {
 						return "", err
 					}
+					mu.Lock()
+					translationRequests++
+					request := translationRequests
+					mu.Unlock()
 					for i := range params.Lines {
-						params.Lines[i].Text = "Translated " + params.TargetLanguage + ": " + params.Lines[i].Text
+						params.Lines[i].Text = fmt.Sprintf("Translated %s: %s [%d]", params.TargetLanguage, params.Lines[i].Text, request)
+						if strings.Contains(params.Instructions, "Explain technical terms") {
+							params.Lines[i].Text += " Explained."
+						}
 					}
 					result, err := json.Marshal(map[string]any{"lines": params.Lines})
 					return string(result), err
@@ -115,15 +123,41 @@ func TestTUISwitchesFileAndSessionAndStopsWatchers(t *testing.T) {
 		screen.PostEventWait(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 	}
 	command("/file doc.txt")
-	waitFor(func() bool { return strings.Contains(ui.previewText, "Translated ja: File text.") })
+	waitFor(func() bool { return strings.Contains(ui.previewText, "Translated ja: File text. [1]") })
+	command("/retry")
+	waitFor(func() bool { return strings.Contains(ui.previewText, "Translated ja: File text. [2]") })
+	command("/retry Explain technical terms")
+	waitFor(func() bool {
+		return strings.Contains(ui.previewText, "Translated ja: File text. [3] Explained.") && strings.Contains(ui.headerText, "Instructions active")
+	})
+	command("/instructions")
+	waitFor(func() bool { return ui.inputFocused && string(ui.inputText) == "/instructions Explain technical terms" })
+	screen.PostEventWait(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 	command("/session")
 	waitFor(func() bool { return ui.picker })
 	screen.PostEventWait(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
-	waitFor(func() bool { return strings.Contains(ui.previewText, "Translated ja: Session response.") })
+	waitFor(func() bool {
+		return strings.Contains(ui.previewText, "Translated ja: Session response. [4]") && !strings.Contains(ui.headerText, "Instructions active")
+	})
+	command("/retry")
+	waitFor(func() bool { return strings.Contains(ui.previewText, "Translated ja: Session response. [5]") })
+	command("/instructions Explain technical terms")
+	waitFor(func() bool {
+		return strings.Contains(ui.previewText, "Translated ja: Session response. [6] Explained.")
+	})
+	command("/instructions ")
+	waitFor(func() bool {
+		return strings.Contains(ui.previewText, "Translated ja: Session response. [7]") && !strings.Contains(ui.headerText, "Instructions active")
+	})
 	command("/target en")
 	waitFor(func() bool { return strings.Contains(ui.previewText, "Translated en: Session response.") })
-	command("/stop")
-	waitFor(func() bool { return ui.source == nil })
+	screen.PostEventWait(tcell.NewEventKey(tcell.KeyRune, 'h', tcell.ModNone))
+	waitFor(func() bool { return ui.source == nil && ui.picker && ui.pickerStatuses["thread-a"] == "Active" })
+	screen.PostEventWait(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	command("/file doc.txt")
+	waitFor(func() bool {
+		return strings.Contains(ui.previewText, "Translated en: File text.") && strings.Contains(ui.previewText, "Explained.")
+	})
 	command("/quit")
 	select {
 	case err := <-done:

@@ -25,6 +25,7 @@ type cliCache struct {
 	memory    map[string]string
 	stderr    io.Writer
 	warned    bool
+	refresh   bool
 }
 
 func cliCacheRoot() (string, error) {
@@ -61,7 +62,7 @@ func (c *cliCache) lookup(key string) (string, bool) {
 	if text, ok := c.memory[key]; ok {
 		return text, true
 	}
-	if c.directory == "" {
+	if c.refresh || c.directory == "" {
 		return "", false
 	}
 	path := filepath.Join(c.directory, key+".txt")

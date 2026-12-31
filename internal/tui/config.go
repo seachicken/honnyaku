@@ -48,49 +48,51 @@ func loadTranslationConfig() (translationConfig, error) {
 	return config, nil
 }
 
-// Codex responses are read back in the preferred language, matching the
-// IntelliJ plugin's Auto mode for response sources.
-func (config translationConfig) resolveTarget() string {
-	switch strings.ToLower(config.TargetLanguage) {
-	case "auto", "preferred":
+// Auto uses the same source-language detection for files and sessions.
+func (config translationConfig) resolveTarget(source string) string {
+	if strings.EqualFold(config.TargetLanguage, "Preferred") {
 		return config.PreferredLanguage
-	default:
+	}
+	if !strings.EqualFold(config.TargetLanguage, "Auto") {
 		return config.TargetLanguage
 	}
-}
-
-// File previews keep IntelliJ's writing-oriented Auto mode, while session
-// responses use the preferred language for reading.
-func (config translationConfig) resolveFileTarget(source string) string {
-	if !strings.EqualFold(config.TargetLanguage, "Auto") {
-		return config.resolveTarget()
-	}
-	candidates := []struct {
-		language string
-		count    int
-	}{{language: "ja"}, {language: "ko"}, {language: "zh-Hans"}, {language: "ru"}, {language: "ar"}}
+	// East Asian characters typically carry more text per character than Latin
+	// letters, especially when Japanese prose contains English identifiers.
+	counts := map[string]int{}
 	for _, r := range source {
 		switch {
 		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
-			candidates[0].count++
+			counts["ja"] += 2
 		case unicode.In(r, unicode.Hangul):
-			candidates[1].count++
+			counts["ko"] += 2
 		case unicode.In(r, unicode.Han):
-			candidates[2].count++
+			counts["zh"] += 2
 		case unicode.In(r, unicode.Cyrillic):
-			candidates[3].count++
+			counts["ru"]++
 		case unicode.In(r, unicode.Arabic):
-			candidates[4].count++
+			counts["ar"]++
+		case unicode.In(r, unicode.Latin):
+			counts["latin"]++
 		}
 	}
-	target, maximum := "en", 0
-	for _, candidate := range candidates {
-		if candidate.language == config.PreferredLanguage || (candidate.language == "zh-Hans" && candidates[0].count > 0) {
-			continue
-		}
-		if candidate.count > maximum {
-			target, maximum = candidate.language, candidate.count
+	// Han characters belong to Japanese when kana is present. With Japanese
+	// preferred, also recognize Japanese text consisting only of kanji.
+	if counts["ja"] > 0 || config.PreferredLanguage == "ja" {
+		counts["ja"] += counts["zh"]
+		delete(counts, "zh")
+	}
+	preferredScript := config.PreferredLanguage
+	if strings.HasPrefix(preferredScript, "zh-") {
+		preferredScript = "zh"
+	}
+	preferredCount := counts[preferredScript]
+	if preferredCount == 0 {
+		return config.PreferredLanguage
+	}
+	for _, count := range counts {
+		if count > preferredCount {
+			return config.PreferredLanguage
 		}
 	}
-	return target
+	return "en"
 }

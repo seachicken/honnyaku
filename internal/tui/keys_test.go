@@ -105,6 +105,17 @@ func TestTUITargetCodeCompletion(t *testing.T) {
 	if ui.config.TargetLanguage != "Preferred" {
 		t.Fatalf("target = %q", ui.config.TargetLanguage)
 	}
+	ui.editCommand("/target e")
+	ui.handleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if ui.config.TargetLanguage != "en" || !strings.Contains(ui.headerText, "Target: en ·") {
+		t.Fatalf("default completion: target=%q, header=%q", ui.config.TargetLanguage, ui.headerText)
+	}
+	ui.editCommand("/target e")
+	ui.handleKey(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone))
+	ui.handleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if ui.config.TargetLanguage != "es" || !strings.Contains(ui.headerText, "Target: es ·") {
+		t.Fatalf("selected completion: target=%q, header=%q", ui.config.TargetLanguage, ui.headerText)
+	}
 }
 
 func TestTUIFilePathCompletion(t *testing.T) {

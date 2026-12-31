@@ -29,13 +29,14 @@ func (s *cliTranslator) translateFile(ctx context.Context, path, source string) 
 			return "", err
 		}
 	}
-	target := s.config.resolveFileTarget(source)
+	target := s.config.resolveTarget(source)
+	instructions := s.effectiveInstructions(fileTranslationInstructions)
 	result := make([]string, len(units))
 	positions := make(map[string][]int)
 	var missing []translation.Unit
 	var missingKeys []string
 	for i, unit := range units {
-		key := cliCacheKey(unit.Text, target, s.config.Model, fileTranslationInstructions)
+		key := cliCacheKey(unit.Text, target, s.config.Model, instructions)
 		if text, ok := s.cache.lookup(key); ok {
 			result[i] = text
 			continue
@@ -48,7 +49,7 @@ func (s *cliTranslator) translateFile(ctx context.Context, path, source string) 
 	}
 	if len(missing) > 0 {
 		uri := fmt.Sprintf("honnyaku-file:%x:%x", sha256.Sum256([]byte(path)), sha256.Sum256([]byte(source)))
-		translated, err := s.translateUnits(ctx, uri, target, fileTranslationInstructions, missing)
+		translated, err := s.translateUnits(ctx, uri, target, instructions, missing)
 		if err != nil {
 			return "", err
 		}

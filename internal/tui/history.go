@@ -31,6 +31,7 @@ type historyRow struct {
 // blocks display their original text while the translation is pending.
 type sessionHistory struct {
 	responses    []string
+	target       string
 	lines        []string
 	blocks       []historyBlock
 	translations map[string]string
@@ -43,6 +44,15 @@ type sessionHistory struct {
 
 func newSessionHistory() *sessionHistory {
 	return &sessionHistory{translations: make(map[string]string), viewport: make(chan []historyBlock, 1), dirty: true}
+}
+
+func (h *sessionHistory) setTarget(target string) {
+	if h.target != target {
+		h.target = target
+		clear(h.translations)
+		h.requested = nil
+		h.dirty = true
+	}
 }
 
 func (h *sessionHistory) setResponses(responses []string) {
@@ -221,12 +231,13 @@ func (h *sessionHistory) request(top, height int) {
 
 func (s *sessionTranslator) cachedHistoryBlock(block historyBlock, target string) (string, bool) {
 	source := block.unit.Text
-	key := cliCacheKey(source, target, s.config.Model, sessionTranslationInstructions)
+	instructions := s.effectiveInstructions(sessionTranslationInstructions)
+	key := cliCacheKey(source, target, s.config.Model, instructions)
 	if text, ok := s.cache.lookup(key); ok {
 		return text, true
 	}
 	// Older CLI versions cached entire responses. Reuse their logical lines.
-	responseKey := cliCacheKey(block.response, target, s.config.Model, sessionTranslationInstructions)
+	responseKey := cliCacheKey(block.response, target, s.config.Model, instructions)
 	if text, ok := s.cache.lookup(responseKey); ok {
 		lines := strings.Split(text, "\n")
 		if len(lines) == strings.Count(block.response, "\n")+1 {
@@ -250,7 +261,20 @@ func (s *sessionTranslator) translateHistoryBlocks(ctx context.Context, blocks [
 			return results, err
 		}
 	}
-	target := s.config.resolveTarget()
+	target := s.target
+	if target == "" {
+		// Standalone callers can translate a viewport without a watch.
+		var responses []string
+		seen := make(map[string]bool)
+		for _, block := range blocks {
+			if !seen[block.response] {
+				seen[block.response] = true
+				responses = append(responses, block.response)
+			}
+		}
+		target = s.config.resolveTarget(strings.Join(responses, "\n\n"))
+	}
+	instructions := s.effectiveInstructions(sessionTranslationInstructions)
 	var uncached []historyBlock
 	for _, block := range blocks {
 		if text, ok := s.cachedHistoryBlock(block, target); ok {
@@ -285,13 +309,13 @@ func (s *sessionTranslator) translateHistoryBlocks(ctx context.Context, blocks [
 		fmt.Fprintf(&requestText, "%d:%s\n", unit.Range.Start.Line, unit.Text)
 	}
 	uri := fmt.Sprintf("honnyaku-session:%s:%x", s.threadID, sha256.Sum256([]byte(requestText.String())))
-	translated, err := s.translateUnits(ctx, uri, target, sessionTranslationInstructions, missing)
+	translated, err := s.translateUnits(ctx, uri, target, instructions, missing)
 	if err != nil {
 		return results, err
 	}
 	for i, unit := range missing {
 		results[unit.Text] = translated[i]
-		s.cache.remember(cliCacheKey(unit.Text, target, s.config.Model, sessionTranslationInstructions), translated[i])
+		s.cache.remember(cliCacheKey(unit.Text, target, s.config.Model, instructions), translated[i])
 	}
 	return results, nil
 }
@@ -374,6 +398,12 @@ func watchSessionHistory(ctx context.Context, view *sessionTranslator, viewport 
 		lastError = ""
 		if initial || !slices.Equal(responses, latest) {
 			responses = slices.Clone(latest)
+			target := view.config.resolveTarget(strings.Join(responses, "\n\n"))
+			if view.target != target {
+				view.target = target
+				clear(failed)
+				setViewport(nil)
+			}
 			snapshot(responses)
 		}
 		initial = false
