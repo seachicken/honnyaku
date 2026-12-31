@@ -43,7 +43,8 @@ func TestAutoTargetFollowsSourceLanguage(t *testing.T) {
 	config := translationConfig{PreferredLanguage: "ja", TargetLanguage: "Auto"}
 	for source, want := range map[string]string{
 		"日本語で書く": "en", "日本語": "en", "English text": "ja", "한국어": "ja", "": "ja",
-		"日本語の説明です。Use the API.": "en", "English text with a brief note (日本語)": "ja",
+		"日本語の文章に英単語が含まれています。API": "en",
+		"日本語の説明です。Use the API.":  "ja", "English text with a brief note (日本語)": "ja",
 	} {
 		if got := config.resolveTarget(source); got != want {
 			t.Errorf("auto target for %q = %q, want %q", source, got, want)

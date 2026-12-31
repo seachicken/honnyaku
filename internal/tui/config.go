@@ -56,17 +56,15 @@ func (config translationConfig) resolveTarget(source string) string {
 	if !strings.EqualFold(config.TargetLanguage, "Auto") {
 		return config.TargetLanguage
 	}
-	// East Asian characters typically carry more text per character than Latin
-	// letters, especially when Japanese prose contains English identifiers.
 	counts := map[string]int{}
 	for _, r := range source {
 		switch {
 		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
-			counts["ja"] += 2
+			counts["ja"]++
 		case unicode.In(r, unicode.Hangul):
-			counts["ko"] += 2
+			counts["ko"]++
 		case unicode.In(r, unicode.Han):
-			counts["zh"] += 2
+			counts["zh"]++
 		case unicode.In(r, unicode.Cyrillic):
 			counts["ru"]++
 		case unicode.In(r, unicode.Arabic):
