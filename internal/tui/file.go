@@ -29,7 +29,7 @@ func (s *cliTranslator) translateFile(ctx context.Context, path, source string) 
 			return "", err
 		}
 	}
-	target := s.config.resolveTarget(source)
+	target := s.target()
 	instructions := s.effectiveInstructions(fileTranslationInstructions)
 	result := make([]string, len(units))
 	positions := make(map[string][]int)
@@ -54,9 +54,10 @@ func (s *cliTranslator) translateFile(ctx context.Context, path, source string) 
 			return "", err
 		}
 		for i, key := range missingKeys {
-			s.cache.remember(key, translated[i])
+			cacheKey := cliCacheKey(missing[i].Text, translated.TargetLanguage, s.config.Model, instructions)
+			s.cache.remember(cacheKey, translated.Texts[i])
 			for _, position := range positions[key] {
-				result[position] = translated[i]
+				result[position] = translated.Texts[i]
 			}
 		}
 	}

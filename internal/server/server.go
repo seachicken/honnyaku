@@ -161,7 +161,8 @@ func serveWithCache(input io.Reader, output io.Writer, run codex.Agent, cache *t
 				return err
 			}
 		}
-		update := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Translations: cached}
+		resolved := cache.autoTargets[cacheKey(uri, targetLanguage)]
+		update := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, ResolvedTargetLanguage: resolved, InstructionKey: key, Translations: cached}
 		var usageErr error
 		withUsage := func(ctx context.Context, input codex.Input) (string, error) {
 			if len(catalog) > 0 {
@@ -192,7 +193,9 @@ func serveWithCache(input io.Reader, output io.Writer, run codex.Agent, cache *t
 		}
 
 		if len(units) > 0 {
-			pending := translationUpdate{URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Pending: true, Translations: []unitTranslation{}}
+			pending := update
+			pending.Pending = true
+			pending.Translations = make([]unitTranslation, 0, len(units))
 			for _, unit := range units {
 				pending.Translations = append(pending.Translations, unitTranslation{Range: unit.Range, SourceText: unit.Text})
 			}
@@ -204,7 +207,7 @@ func serveWithCache(input io.Reader, output io.Writer, run codex.Agent, cache *t
 				lines[i] = translation.Line{Line: unit.Range.Start.Line, Character: unit.Range.Start.Character, Text: unit.Text}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-			translated, err := translation.Translate(ctx, translation.Params{Lines: lines, TargetLanguage: targetLanguage, Instructions: instructions}, func(lines []translation.Line) {
+			translated, err := translation.Translate(ctx, translation.Params{Lines: lines, TargetLanguage: targetLanguage, ResolvedTargetLanguage: resolved, Instructions: instructions}, func(lines []translation.Line) {
 				if usageErr != nil {
 					return
 				}
@@ -224,13 +227,18 @@ func serveWithCache(input io.Reader, output io.Writer, run codex.Agent, cache *t
 						}
 					}
 				}
-				usageErr = writeMessage(output, notification[translationUpdate]{"2.0", "honnyaku/translations", translationUpdate{
-					URI: uri, Version: doc.version, TargetLanguage: targetLanguage, InstructionKey: key, Partial: true, Translations: progress,
-				}})
+				partial := update
+				partial.Partial = true
+				partial.Translations = progress
+				usageErr = writeMessage(output, notification[translationUpdate]{"2.0", "honnyaku/translations", partial})
 			}, withUsage)
 			cancel()
 			if usageErr != nil {
 				return usageErr
+			}
+			if err == nil && translation.ValidAutoTarget(targetLanguage, translated.TargetLanguage) {
+				cache.rememberAutoTarget(uri, targetLanguage, translated.TargetLanguage)
+				update.ResolvedTargetLanguage = translated.TargetLanguage
 			}
 			for i, unit := range units {
 				item := unitTranslation{Range: unit.Range, SourceText: unit.Text}
@@ -241,7 +249,7 @@ func serveWithCache(input io.Reader, output io.Writer, run codex.Agent, cache *t
 						cache.reject(uri, targetLanguage, unit.Text, item.Error)
 					}
 				} else {
-					item.Text = translated[i]
+					item.Text = translated.Texts[i]
 					cache.remember(uri, targetLanguage, item.SourceText, item.Text)
 				}
 				update.Translations = append(update.Translations, item)
@@ -304,7 +312,7 @@ messages:
 					docs[uri] = &document{text: params.TextDocument.Text, version: params.TextDocument.Version}
 					cached, _ := cache.selectUnits(uri, targetLanguage, params.TextDocument.Text)
 					if len(cached) > 0 && (params.TextDocument.LanguageID == "markdown" || params.TextDocument.LanguageID == "plaintext") {
-						update := translationUpdate{URI: uri, Version: params.TextDocument.Version, TargetLanguage: targetLanguage, InstructionKey: instructionKeys[cacheKey(uri, "").uri], Translations: cached, Restored: true}
+						update := translationUpdate{URI: uri, Version: params.TextDocument.Version, TargetLanguage: targetLanguage, ResolvedTargetLanguage: cache.autoTargets[cacheKey(uri, targetLanguage)], InstructionKey: instructionKeys[cacheKey(uri, "").uri], Translations: cached, Restored: true}
 						if err := writeMessage(output, notification[translationUpdate]{"2.0", "honnyaku/translations", update}); err != nil {
 							return 1, err
 						}
@@ -358,11 +366,21 @@ messages:
 					if update.Pending || update.Partial {
 						continue
 					}
+					if _, auto := translation.AutoPreferred(update.TargetLanguage); auto {
+						current := cache.autoTargets[cacheKey(update.URI, update.TargetLanguage)]
+						if !translation.ValidAutoTarget(update.TargetLanguage, update.ResolvedTargetLanguage) ||
+							(current != "" && current != update.ResolvedTargetLanguage) {
+							continue
+						}
+					}
 					source := cacheKey(update.URI, "").uri
 					if key, exists := importedKeys[source]; exists && key != update.InstructionKey {
 						continue
 					}
 					importedKeys[source] = update.InstructionKey
+					if update.ResolvedTargetLanguage != "" {
+						cache.rememberAutoTarget(update.URI, update.TargetLanguage, update.ResolvedTargetLanguage)
+					}
 					if update.InstructionKey != "" {
 						instructionKeys[source] = update.InstructionKey
 					}
@@ -376,7 +394,7 @@ messages:
 				initialized = true
 				result = &initializeResult{
 					ServerInfo:   serverInfo{Name: "Honnyaku"},
-					Capabilities: serverCapabilities{Experimental: map[string]bool{"honnyakuTranslationInstructions": true, "honnyakuThreadResponses": true, "honnyakuCacheDeletion": true, "honnyakuRangeTranslation": true, "honnyakuViewportTranslation": true, "honnyakuModelSelection": true, "honnyakuModelCatalog": true}, TextDocumentSync: textDocumentSyncOptions{OpenClose: true, Change: 1}},
+					Capabilities: serverCapabilities{Experimental: map[string]bool{"honnyakuTranslationInstructions": true, "honnyakuAutomaticTarget": true, "honnyakuThreadResponses": true, "honnyakuCacheDeletion": true, "honnyakuRangeTranslation": true, "honnyakuViewportTranslation": true, "honnyakuModelSelection": true, "honnyakuModelCatalog": true}, TextDocumentSync: textDocumentSyncOptions{OpenClose: true, Change: 1}},
 				}
 			case "honnyaku/readThreadResponses":
 				var params struct{ ThreadID string }
@@ -485,14 +503,15 @@ type unitTranslation struct {
 	Error      string            `json:"error,omitempty"`
 }
 type translationUpdate struct {
-	URI            string            `json:"uri"`
-	Version        int               `json:"version"`
-	TargetLanguage string            `json:"targetLanguage"`
-	InstructionKey string            `json:"instructionKey,omitempty"`
-	Translations   []unitTranslation `json:"translations"`
-	Restored       bool              `json:"restored,omitempty"`
-	Pending        bool              `json:"pending,omitempty"`
-	Partial        bool              `json:"partial,omitempty"`
+	URI                    string            `json:"uri"`
+	Version                int               `json:"version"`
+	TargetLanguage         string            `json:"targetLanguage"`
+	ResolvedTargetLanguage string            `json:"resolvedTargetLanguage,omitempty"`
+	InstructionKey         string            `json:"instructionKey,omitempty"`
+	Translations           []unitTranslation `json:"translations"`
+	Restored               bool              `json:"restored,omitempty"`
+	Pending                bool              `json:"pending,omitempty"`
+	Partial                bool              `json:"partial,omitempty"`
 }
 type notification[P any] struct {
 	JSONRPC string `json:"jsonrpc"`
@@ -535,8 +554,9 @@ type modelListUpdate struct {
 // The client owns persistence and seeds this per-process memory cache on initialization.
 type translationCacheKey struct{ uri, language string }
 type translationCache struct {
-	files   map[translationCacheKey]map[string]string
-	invalid map[translationFailureKey]string
+	files       map[translationCacheKey]map[string]string
+	invalid     map[translationFailureKey]string
+	autoTargets map[translationCacheKey]string
 }
 
 type translationFailureKey struct {
@@ -546,6 +566,7 @@ type translationFailureKey struct {
 
 func (c *translationCache) clear(key translationCacheKey) {
 	delete(c.files, key)
+	delete(c.autoTargets, key)
 	for failed := range c.invalid {
 		if failed.translationCacheKey == key {
 			delete(c.invalid, failed)
@@ -554,6 +575,11 @@ func (c *translationCache) clear(key translationCacheKey) {
 }
 
 func (c *translationCache) clearSource(uri string) {
+	for key := range c.autoTargets {
+		if key.uri == uri {
+			delete(c.autoTargets, key)
+		}
+	}
 	for key := range c.files {
 		if key.uri == uri {
 			delete(c.files, key)
@@ -564,6 +590,16 @@ func (c *translationCache) clearSource(uri string) {
 			delete(c.invalid, failed)
 		}
 	}
+}
+
+func (c *translationCache) rememberAutoTarget(uri, policy, target string) {
+	if !translation.ValidAutoTarget(policy, target) {
+		return
+	}
+	if c.autoTargets == nil {
+		c.autoTargets = make(map[translationCacheKey]string)
+	}
+	c.autoTargets[cacheKey(uri, policy)] = target
 }
 
 func (c *translationCache) failed(uri, language, source string) string {

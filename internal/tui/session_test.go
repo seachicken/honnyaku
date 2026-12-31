@@ -29,8 +29,12 @@ func TestSessionHistoryCacheSeparatesModelsTargetsAndSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		params.Lines[0].Text = "translated " + params.TargetLanguage + " " + input.Model
-		result, err := json.Marshal(map[string]any{"lines": params.Lines})
-		return string(result), err
+		result := map[string]any{"lines": params.Lines}
+		if _, auto := translation.AutoPreferred(params.TargetLanguage); auto {
+			result["targetLanguage"] = "en"
+		}
+		data, err := json.Marshal(result)
+		return string(data), err
 	}
 	history := newSessionHistory()
 	history.setResponses([]string{"The tests passed."})
@@ -55,7 +59,10 @@ func TestSessionHistoryCacheSeparatesModelsTargetsAndSessions(t *testing.T) {
 		t.Fatal("changing model reused stale translation")
 	}
 	invoke("model-a", "ja", "thread-b")
-	if inference != 4 {
+	if auto := invoke("model-a", "Auto", "thread-a"); auto == first || invoke("model-a", "Auto", "thread-a") != auto {
+		t.Fatal("Auto and fixed targets must use separate cache entries")
+	}
+	if inference != 5 {
 		t.Fatalf("expected separate caches, got %d inferences", inference)
 	}
 }
@@ -67,7 +74,7 @@ func TestWatchSessionHistoryStopsAndReadsFinalResponse(t *testing.T) {
 	checks := 0
 	closed := false
 	var sources, targets []string
-	const final = "最後の応答です。すべての翻訳を英語に切り替えます。"
+	const final = "最後の応答です。"
 	view := sessionTranslator{threadID: "thread-a", cliTranslator: cliTranslator{config: translationConfig{PreferredLanguage: "ja", TargetLanguage: "Auto", Model: "model-a"}, modelSelected: true, cache: newCLICache("sessions", "thread-a", io.Discard)}}
 	view.run = func(_ context.Context, input codex.Input) (string, error) {
 		if input.ReadThreadID != "" {
@@ -87,8 +94,12 @@ func TestWatchSessionHistoryStopsAndReadsFinalResponse(t *testing.T) {
 			sources = append(sources, params.Lines[i].Text)
 			params.Lines[i].Text = "translated " + params.Lines[i].Text
 		}
-		result, err := json.Marshal(map[string]any{"lines": params.Lines})
-		return string(result), err
+		result := map[string]any{"lines": params.Lines}
+		if _, auto := translation.AutoPreferred(params.TargetLanguage); auto {
+			result["targetLanguage"] = "ja"
+		}
+		data, err := json.Marshal(result)
+		return string(data), err
 	}
 	findActive := func(context.Context) (map[string]bool, error) {
 		checks++
@@ -101,11 +112,10 @@ func TestWatchSessionHistoryStopsAndReadsFinalResponse(t *testing.T) {
 	history := newSessionHistory()
 	err := watchSessionHistory(ctx, &view, history.viewport, func(responses []string) {
 		history.setResponses(responses)
-		history.setTarget(view.config.resolveTarget(strings.Join(responses, "\n\n")))
 		history.layout(80, 0)
 		history.request(0, len(history.rows))
 	}, history.applyTranslations, io.Discard, 10*time.Millisecond, findActive)
-	if err != nil || checks != 2 || !slices.Equal(sources, []string{"Current response", "Current response", final}) || !slices.Equal(targets, []string{"ja", "en"}) || !strings.Contains(history.translations[final], "translated") {
+	if err != nil || checks != 2 || !slices.Equal(sources, []string{"Current response", final}) || !slices.Equal(targets, []string{"auto:ja", "ja"}) || !strings.Contains(history.translations[final], "translated") {
 		t.Fatalf("checks=%d sources=%v targets=%v translations=%v err=%v", checks, sources, targets, history.translations, err)
 	}
 }

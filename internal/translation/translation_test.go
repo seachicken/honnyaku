@@ -77,8 +77,47 @@ func Test_NumberedTranslationsMapByPosition(t *testing.T) {
 		return `{"lines":[{"line":8,"character":30,"text":"コメント"},{"line":8,"character":0,"text":"## 結果（2026-11-13）"},{"line":3,"character":0,"text":"設定ごとの起動を省きます。"},{"line":2,"character":0,"text":"CLI は設定を一度取得し、"}]}`, nil
 	})
 	want := []string{"CLI は設定を一度取得し、", "設定ごとの起動を省きます。", "## 結果（2026-11-13）", "コメント"}
-	if err != nil || !reflect.DeepEqual(got, want) {
+	if err != nil || !reflect.DeepEqual(got.Texts, want) {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func Test_AutoChoosesOneTargetInTheFirstTranslationRequest(t *testing.T) {
+	params := Params{
+		TargetLanguage: AutoTarget("ja"),
+		Lines:          []Line{{Line: 0, Text: "日本語の文章です。"}, {Line: 2, Text: "An English sentence."}},
+	}
+	calls := 0
+	result, err := Translate(context.Background(), params, nil, func(_ context.Context, in codex.Input) (string, error) {
+		calls++
+		var received Params
+		if err := json.Unmarshal([]byte(in.Text), &received); err != nil || !reflect.DeepEqual(received, params) {
+			t.Fatalf("input = %+v, err=%v", received, err)
+		}
+		if !strings.Contains(in.Instructions, "use one language for all input blocks") ||
+			!reflect.DeepEqual(in.OutputSchema["required"], []string{"targetLanguage", "lines"}) {
+			t.Fatalf("missing Auto instructions or schema: %s, %+v", in.Instructions, in.OutputSchema)
+		}
+		return `{"targetLanguage":"en","lines":[{"line":0,"character":0,"text":"A Japanese sentence."},{"line":2,"character":0,"text":"An English sentence."}]}`, nil
+	})
+	if err != nil || calls != 1 || result.TargetLanguage != "en" || !reflect.DeepEqual(result.Texts, []string{"A Japanese sentence.", "An English sentence."}) {
+		t.Fatalf("got %+v, calls=%d, err=%v", result, calls, err)
+	}
+	params.ResolvedTargetLanguage = result.TargetLanguage
+	result, err = Translate(context.Background(), params, nil, func(_ context.Context, in codex.Input) (string, error) {
+		calls++
+		var received Params
+		if err := json.Unmarshal([]byte(in.Text), &received); err != nil || !reflect.DeepEqual(received, params) ||
+			!reflect.DeepEqual(in.OutputSchema["required"], []string{"lines"}) {
+			t.Fatalf("resolved input = %+v, err=%v", received, err)
+		}
+		return `{"lines":[{"line":0,"character":0,"text":"A Japanese sentence."},{"line":2,"character":0,"text":"An English sentence."}]}`, nil
+	})
+	if err != nil || calls != 2 || result.TargetLanguage != "en" {
+		t.Fatalf("got %+v, calls=%d, err=%v", result, calls, err)
+	}
+	if Prompt("ja") != defaultPrompt {
+		t.Fatal("fixed targets must retain their existing translation prompt")
 	}
 }
 
@@ -101,7 +140,7 @@ func Test_InvalidNumberedTranslationsRetryThenFail(t *testing.T) {
 				}
 				return output, nil
 			})
-			if err == nil || got != nil || calls != 2 {
+			if err == nil || got.Texts != nil || calls != 2 {
 				t.Fatalf("got %q, %v; calls=%d", got, err, calls)
 			}
 		})
@@ -156,7 +195,7 @@ func Test_NumberedLinesStreamBeforeAgentCompletion(t *testing.T) {
 		}
 		return string(output), nil
 	})
-	if err != nil || !reflect.DeepEqual(got, []string{want[1].Text, want[0].Text}) {
+	if err != nil || !reflect.DeepEqual(got.Texts, []string{want[1].Text, want[0].Text}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
@@ -207,7 +246,7 @@ func Test_RetryClearsPreviousStreamedLines(t *testing.T) {
 		in.OnTextDelta(result)
 		return result, nil
 	})
-	if err != nil || calls != 2 || !reflect.DeepEqual(got, []string{"new first", "new second"}) {
+	if err != nil || calls != 2 || !reflect.DeepEqual(got.Texts, []string{"new first", "new second"}) {
 		t.Fatalf("got %q, %v (%d calls)", got, err, calls)
 	}
 }
@@ -224,11 +263,11 @@ func Test_MultilineTranslationPreservesSourceLineLayout(t *testing.T) {
 		{"表示中のテキストを翻訳できます。\n", true}, {"", false}, {"\n", false}, {"one\ntwo\nthree", true}, {"一", true},
 	} {
 		data, _ := json.Marshal(map[string]any{"lines": []Line{{Line: 4, Text: tc.text}}})
-		got, err := validateTranslationOutput(string(data), input)
+		got, err := validateTranslationOutput(string(data), Params{Lines: input})
 		if (err == nil) != tc.valid {
 			t.Fatalf("%q: %v", tc.text, err)
 		}
-		if tc.valid && strings.Count(got[0], "\n") != 1 {
+		if tc.valid && strings.Count(got.Texts[0], "\n") != 1 {
 			t.Fatalf("line count: %q", got)
 		}
 	}
@@ -263,7 +302,7 @@ func Test_CollapsedMultilineTranslationIsPadded(t *testing.T) {
 		return collapsed, nil
 	})
 	want := []string{"日本語の翻訳です。\n\n"}
-	if err != nil || calls != 1 || !reflect.DeepEqual(got, want) || len(progress) != 1 || progress[0].Text != want[0] {
+	if err != nil || calls != 1 || !reflect.DeepEqual(got.Texts, want) || len(progress) != 1 || progress[0].Text != want[0] {
 		t.Fatalf("got %q, %v; calls=%d; progress=%+v", got, err, calls, progress)
 	}
 }

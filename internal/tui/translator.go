@@ -11,12 +11,14 @@ import (
 )
 
 type cliTranslator struct {
-	modelSelected bool
-	run           codex.Agent
-	config        translationConfig
-	cache         *cliCache
-	onTranslate   func([]translation.Unit)
-	instructions  string
+	modelSelected  bool
+	run            codex.Agent
+	config         translationConfig
+	cache          *cliCache
+	onTranslate    func([]translation.Unit)
+	instructions   string
+	resolvedTarget string
+	onTarget       func(string)
 }
 
 func (s *cliTranslator) selectModel(ctx context.Context) error {
@@ -57,6 +59,25 @@ func (s *cliTranslator) selectModel(ctx context.Context) error {
 	return nil
 }
 
+func (s *cliTranslator) target() string {
+	policy := s.config.resolveTarget()
+	if _, auto := translation.AutoPreferred(policy); !auto {
+		return policy
+	}
+	if s.resolvedTarget == "" {
+		if target, ok := s.cache.lookup(cliCacheKey("", policy, s.config.Model, "automatic-target")); ok && translation.ValidAutoTarget(policy, target) {
+			s.resolvedTarget = target
+			if s.onTarget != nil {
+				s.onTarget(target)
+			}
+		}
+	}
+	if s.resolvedTarget != "" {
+		return s.resolvedTarget
+	}
+	return policy
+}
+
 func (s *cliTranslator) effectiveInstructions(base string) string {
 	if s.instructions == "" {
 		return base
@@ -64,9 +85,9 @@ func (s *cliTranslator) effectiveInstructions(base string) string {
 	return base + "\n" + s.instructions
 }
 
-func (s *cliTranslator) translateUnits(ctx context.Context, uri, target, instructions string, units []translation.Unit) ([]string, error) {
+func (s *cliTranslator) translateUnits(ctx context.Context, uri, target, instructions string, units []translation.Unit) (translation.Result, error) {
 	if err := s.selectModel(ctx); err != nil {
-		return nil, err
+		return translation.Result{}, err
 	}
 	lines := make([]translation.Line, len(units))
 	for i, unit := range units {
@@ -77,11 +98,19 @@ func (s *cliTranslator) translateUnits(ctx context.Context, uri, target, instruc
 	if s.onTranslate != nil {
 		s.onTranslate(units)
 	}
-	return translation.Translate(ctx, translation.Params{Lines: lines, TargetLanguage: target, Instructions: instructions}, nil, func(ctx context.Context, input codex.Input) (string, error) {
+	result, err := translation.Translate(ctx, translation.Params{Lines: lines, TargetLanguage: target, Instructions: instructions}, nil, func(ctx context.Context, input codex.Input) (string, error) {
 		input.Model = s.config.Model
 		input.DocumentURI = uri
 		return s.run(ctx, input)
 	})
+	if err == nil && translation.ValidAutoTarget(target, result.TargetLanguage) {
+		s.resolvedTarget = result.TargetLanguage
+		s.cache.remember(cliCacheKey("", target, s.config.Model, "automatic-target"), result.TargetLanguage)
+		if s.onTarget != nil {
+			s.onTarget(result.TargetLanguage)
+		}
+	}
+	return result, err
 }
 
 // Watchers finish the activity after delivering the result to the preview.

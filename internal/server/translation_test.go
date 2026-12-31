@@ -53,6 +53,91 @@ func Test_MissingTranslationUnits(t *testing.T) {
 	}
 }
 
+func Test_AutoTranslationKeepsOneTargetAcrossViewports(t *testing.T) {
+	var input, output bytes.Buffer
+	const uri = "file:///auto.md"
+	const source = `Hidden first.\n\n日本語の文章です。\n\nEnglish visible.\n\nHidden last.`
+	visibleRequest := func(id, start, end int) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"honnyaku/translateVisible","params":{"textDocument":{"uri":"%s","version":1,"text":"%s"},"startLine":%d,"endLine":%d}}`, id, uri, source, start, end)
+	}
+	messages := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":{"targetLanguage":"auto:ja"}}}`,
+		`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"` + uri + `","languageId":"markdown","version":1,"text":"` + source + `"}}}`,
+		visibleRequest(2, 2, 5), visibleRequest(3, 2, 5), visibleRequest(4, 6, 7),
+	}
+	for _, message := range messages {
+		fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
+	}
+	cache := &translationCache{}
+	cache.remember(uri, "ja", "日本語の文章です。", "fixed-target cache")
+	calls := 0
+	code, err := serveWithCache(&input, &output, func(_ context.Context, in codex.Input) (string, error) {
+		calls++
+		var params translation.Params
+		if err := json.Unmarshal([]byte(in.Text), &params); err != nil {
+			t.Fatal(err)
+		}
+		if params.TargetLanguage != "auto:ja" {
+			t.Fatalf("target policy = %q", params.TargetLanguage)
+		}
+		if calls == 1 {
+			want := []translation.Line{{Line: 2, Text: "日本語の文章です。"}, {Line: 4, Text: "English visible."}}
+			if params.ResolvedTargetLanguage != "" || !reflect.DeepEqual(params.Lines, want) ||
+				!strings.Contains(in.Instructions, "use one language for all input blocks") {
+				t.Fatalf("initial request: %+v", params)
+			}
+			return `{"targetLanguage":"en","lines":[{"line":2,"character":0,"text":"A Japanese sentence."},{"line":4,"character":0,"text":"English visible."}]}`, nil
+		}
+		if params.ResolvedTargetLanguage != "en" || !reflect.DeepEqual(params.Lines, []translation.Line{{Line: 6, Text: "Hidden last."}}) {
+			t.Fatalf("next viewport: %+v", params)
+		}
+		return `{"lines":[{"line":6,"character":0,"text":"Hidden last."}]}`, nil
+	}, cache)
+	if err != nil || code != 0 || calls != 2 {
+		t.Fatalf("serve = %d, %v, calls=%d", code, err, calls)
+	}
+	if cache.autoTargets[cacheKey(uri, "auto:ja")] != "en" || cache.entries(uri, "auto:ja")["日本語の文章です。"] != "A Japanese sentence." ||
+		cache.entries(uri, "ja")["日本語の文章です。"] != "fixed-target cache" ||
+		strings.Contains(output.String(), "fixed-target cache") || !strings.Contains(output.String(), `"resolvedTargetLanguage":"en"`) {
+		t.Fatal("Auto must retain its resolved target and separate cache")
+	}
+}
+
+func Test_AutoRestoresTheSourceTargetWithItsCache(t *testing.T) {
+	var input, output bytes.Buffer
+	const uri = "file:///restored.md"
+	messages := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":{"targetLanguage":"auto:ja","initialTranslations":[` +
+			`{"uri":"` + uri + `","targetLanguage":"auto:ja","resolvedTargetLanguage":"ja","translations":[{"sourceText":"Old target","text":"old"}]},` +
+			`{"uri":"` + uri + `","targetLanguage":"auto:ja","resolvedTargetLanguage":"en","translations":[{"sourceText":"日本語","text":"Japanese"}]}]}}}`,
+		`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"` + uri + `","languageId":"markdown","version":1,"text":"日本語\n\nMore text"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"honnyaku/translateVisible","params":{"textDocument":{"uri":"` + uri + `","version":1,"text":"日本語\n\nMore text"},"startLine":0,"endLine":3}}`,
+	}
+	for _, message := range messages {
+		fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(message), message)
+	}
+	cache := &translationCache{}
+	calls := 0
+	code, err := serveWithCache(&input, &output, func(_ context.Context, in codex.Input) (string, error) {
+		calls++
+		var params translation.Params
+		if err := json.Unmarshal([]byte(in.Text), &params); err != nil {
+			t.Fatal(err)
+		}
+		if params.ResolvedTargetLanguage != "en" || !reflect.DeepEqual(params.Lines, []translation.Line{{Line: 2, Text: "More text"}}) {
+			t.Fatalf("restored request: %+v", params)
+		}
+		return `{"lines":[{"line":2,"character":0,"text":"More text"}]}`, nil
+	}, cache)
+	if err != nil || code != 0 || calls != 1 || cache.entries(uri, "auto:ja")["Old target"] != "" {
+		t.Fatalf("restore = %d, %v, calls=%d", code, err, calls)
+	}
+	cache.clear(cacheKey(uri, "auto:ja"))
+	if cache.autoTargets[cacheKey(uri, "auto:ja")] != "" {
+		t.Fatal("retranslation must clear the previous automatic target")
+	}
+}
+
 func Test_RangeProtocol(t *testing.T) {
 	for _, tc := range []struct {
 		name, selection string

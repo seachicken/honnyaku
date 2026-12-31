@@ -65,6 +65,7 @@ type honnyakuTUI struct {
 	pickerWatching       bool
 	config               translationConfig
 	instructions         map[string]string
+	autoTarget           string
 	cwd                  string
 	source               *tuiSource
 	picker               bool
@@ -302,8 +303,8 @@ func (u *honnyakuTUI) refreshHeader() {
 	target := u.config.TargetLanguage
 	if strings.EqualFold(target, "Preferred") {
 		target = u.preferredTargetLabel()
-	} else if strings.EqualFold(target, "Auto") && u.source != nil && u.history != nil && u.history.target != "" {
-		target = "Auto (" + strings.ToUpper(u.history.target) + ")"
+	} else if strings.EqualFold(target, "Auto") && u.source != nil && u.autoTarget != "" {
+		target = "Auto (" + strings.ToUpper(u.autoTarget) + ")"
 	}
 	u.headerText = fmt.Sprintf("Honnyaku  |  %s\nTarget: %s · Model: %s", terminalText(source), target, terminalText(model))
 	if u.currentInstructions() != "" {
@@ -793,6 +794,7 @@ func (u *honnyakuTUI) watchSource(source tuiSource, refresh bool) {
 		previousHistory.viewport = nil
 	}
 	u.source = &source
+	u.autoTarget = ""
 	history := newSessionHistory()
 	var viewport <-chan []historyBlock
 	if source.kind == "session" {
@@ -805,7 +807,6 @@ func (u *honnyakuTUI) watchSource(source tuiSource, refresh bool) {
 		// invalidates translated text, not the user's scroll position.
 		history.rows = previousHistory.rows
 		history.setResponses(previousHistory.responses)
-		history.setTarget(u.config.resolveTarget(strings.Join(history.responses, "\n\n")))
 	}
 	u.history = history
 	if !sameSource {
@@ -867,11 +868,19 @@ func (u *honnyakuTUI) watchSource(source tuiSource, refresh bool) {
 				}
 			})
 		}
+		onTarget := func(target string) {
+			u.post(ctx, func() {
+				if generation == u.generation && !u.closing {
+					u.autoTarget = target
+					u.refreshHeader()
+				}
+			})
+		}
 		var err error
 		if source.kind == "session" {
 			cache := newCLICache("sessions", source.id, stderr)
 			cache.refresh = refresh
-			translator := sessionTranslator{threadID: source.id, cliTranslator: cliTranslator{run: run, config: config, cache: cache, onTranslate: activity, instructions: instructions}}
+			translator := sessionTranslator{threadID: source.id, cliTranslator: cliTranslator{run: run, config: config, cache: cache, onTranslate: activity, instructions: instructions, onTarget: onTarget}}
 			err = watchSessionHistory(ctx, &translator, viewport, func(responses []string) {
 				u.post(ctx, func() {
 					if u.closing || generation != u.generation {
@@ -879,8 +888,6 @@ func (u *honnyakuTUI) watchSource(source tuiSource, refresh bool) {
 					}
 					newResponses := len(responses) > len(history.responses)
 					history.setResponses(responses)
-					history.setTarget(config.resolveTarget(strings.Join(responses, "\n\n")))
-					u.refreshHeader()
 					if newResponses && !u.follow {
 						u.setStatus("New responses · G to follow latest")
 					}
@@ -899,15 +906,13 @@ func (u *honnyakuTUI) watchSource(source tuiSource, refresh bool) {
 			if _, err = file.refresh(true); err == nil {
 				cache := newCLICache("files", source.id, stderr)
 				cache.refresh = refresh
-				translator := cliTranslator{run: run, config: config, cache: cache, onTranslate: activity, instructions: instructions}
+				translator := cliTranslator{run: run, config: config, cache: cache, onTranslate: activity, instructions: instructions, onTarget: onTarget}
 				err = watchFile(ctx, &file, &translator, stderr, 250*time.Millisecond, func(source string) {
 					u.post(ctx, func() {
 						if u.closing || generation != u.generation {
 							return
 						}
 						history.setResponses([]string{source})
-						history.setTarget(config.resolveTarget(source))
-						u.refreshHeader()
 					})
 				}, func(source, text string) {
 					u.post(ctx, func() {

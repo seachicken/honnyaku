@@ -31,7 +31,6 @@ type historyRow struct {
 // blocks display their original text while the translation is pending.
 type sessionHistory struct {
 	responses    []string
-	target       string
 	lines        []string
 	blocks       []historyBlock
 	translations map[string]string
@@ -44,15 +43,6 @@ type sessionHistory struct {
 
 func newSessionHistory() *sessionHistory {
 	return &sessionHistory{translations: make(map[string]string), viewport: make(chan []historyBlock, 1), dirty: true}
-}
-
-func (h *sessionHistory) setTarget(target string) {
-	if h.target != target {
-		h.target = target
-		clear(h.translations)
-		h.requested = nil
-		h.dirty = true
-	}
 }
 
 func (h *sessionHistory) setResponses(responses []string) {
@@ -261,19 +251,7 @@ func (s *sessionTranslator) translateHistoryBlocks(ctx context.Context, blocks [
 			return results, err
 		}
 	}
-	target := s.target
-	if target == "" {
-		// Standalone callers can translate a viewport without a watch.
-		var responses []string
-		seen := make(map[string]bool)
-		for _, block := range blocks {
-			if !seen[block.response] {
-				seen[block.response] = true
-				responses = append(responses, block.response)
-			}
-		}
-		target = s.config.resolveTarget(strings.Join(responses, "\n\n"))
-	}
+	target := s.target()
 	instructions := s.effectiveInstructions(sessionTranslationInstructions)
 	var uncached []historyBlock
 	for _, block := range blocks {
@@ -291,6 +269,7 @@ func (s *sessionTranslator) translateHistoryBlocks(ctx context.Context, blocks [
 		return results, err
 	}
 	defer lock.Close()
+	target = s.target()
 	// Another TUI may have translated these blocks while this one waited.
 	// Check the shared disk cache again before requesting any new inference.
 	var missing []translation.Unit
@@ -314,8 +293,8 @@ func (s *sessionTranslator) translateHistoryBlocks(ctx context.Context, blocks [
 		return results, err
 	}
 	for i, unit := range missing {
-		results[unit.Text] = translated[i]
-		s.cache.remember(cliCacheKey(unit.Text, target, s.config.Model, instructions), translated[i])
+		results[unit.Text] = translated.Texts[i]
+		s.cache.remember(cliCacheKey(unit.Text, translated.TargetLanguage, s.config.Model, instructions), translated.Texts[i])
 	}
 	return results, nil
 }
@@ -398,12 +377,6 @@ func watchSessionHistory(ctx context.Context, view *sessionTranslator, viewport 
 		lastError = ""
 		if initial || !slices.Equal(responses, latest) {
 			responses = slices.Clone(latest)
-			target := view.config.resolveTarget(strings.Join(responses, "\n\n"))
-			if view.target != target {
-				view.target = target
-				clear(failed)
-				setViewport(nil)
-			}
 			snapshot(responses)
 		}
 		initial = false

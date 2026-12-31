@@ -282,8 +282,12 @@ func TestTUISessionHistoryScrollsAndFollowsOnlyVisibleResponses(t *testing.T) {
 					params.Lines[i].Text = "Translated " + params.Lines[i].Text
 				}
 				mu.Unlock()
-				result, err := json.Marshal(map[string]any{"lines": params.Lines})
-				return string(result), err
+				result := map[string]any{"lines": params.Lines}
+				if _, auto := translation.AutoPreferred(params.TargetLanguage); auto {
+					result["targetLanguage"] = "ja"
+				}
+				data, err := json.Marshal(result)
+				return string(data), err
 			}
 			return "", nil
 		}, func() {}
@@ -329,7 +333,7 @@ func TestTUISessionHistoryScrollsAndFollowsOnlyVisibleResponses(t *testing.T) {
 	}
 	key := func(r rune) { screen.PostEventWait(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)) }
 	waitFor(func() bool {
-		return ui.history != nil && strings.Contains(ui.previewText, "Translated Response 20.")
+		return ui.history != nil && strings.Contains(ui.previewText, "Translated Response 20.") && strings.Contains(ui.headerText, "Auto (JA)")
 	})
 	mu.Lock()
 	initial := slices.Clone(requested)

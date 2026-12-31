@@ -54,7 +54,7 @@ func newCLICache(kind, identity string, stderr io.Writer) *cliCache {
 func cliCacheKey(source, target, model, instructions string) string {
 	// Include the effective language, model, and instructions so a changed
 	// translation configuration cannot reuse an incompatible result.
-	key, _ := json.Marshal([]string{source, target, model, translation.Instructions, instructions})
+	key, _ := json.Marshal([]string{source, target, model, translation.Prompt(target), instructions})
 	return fmt.Sprintf("%x", sha256.Sum256(key))
 }
 

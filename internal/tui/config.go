@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
 
+	"github.com/seachicken/honnyaku/internal/translation"
 	"gopkg.in/yaml.v3"
 )
 
@@ -48,49 +48,14 @@ func loadTranslationConfig() (translationConfig, error) {
 	return config, nil
 }
 
-// Auto uses the same source-language detection for files and sessions.
-func (config translationConfig) resolveTarget(source string) string {
-	if strings.EqualFold(config.TargetLanguage, "Preferred") {
+// Auto carries the preferred language until the first translation resolves it.
+func (config translationConfig) resolveTarget() string {
+	switch strings.ToLower(config.TargetLanguage) {
+	case "auto":
+		return translation.AutoTarget(config.PreferredLanguage)
+	case "preferred":
 		return config.PreferredLanguage
-	}
-	if !strings.EqualFold(config.TargetLanguage, "Auto") {
+	default:
 		return config.TargetLanguage
 	}
-	counts := map[string]int{}
-	for _, r := range source {
-		switch {
-		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
-			counts["ja"]++
-		case unicode.In(r, unicode.Hangul):
-			counts["ko"]++
-		case unicode.In(r, unicode.Han):
-			counts["zh"]++
-		case unicode.In(r, unicode.Cyrillic):
-			counts["ru"]++
-		case unicode.In(r, unicode.Arabic):
-			counts["ar"]++
-		case unicode.In(r, unicode.Latin):
-			counts["latin"]++
-		}
-	}
-	// Han characters belong to Japanese when kana is present. With Japanese
-	// preferred, also recognize Japanese text consisting only of kanji.
-	if counts["ja"] > 0 || config.PreferredLanguage == "ja" {
-		counts["ja"] += counts["zh"]
-		delete(counts, "zh")
-	}
-	preferredScript := config.PreferredLanguage
-	if strings.HasPrefix(preferredScript, "zh-") {
-		preferredScript = "zh"
-	}
-	preferredCount := counts[preferredScript]
-	if preferredCount == 0 {
-		return config.PreferredLanguage
-	}
-	for _, count := range counts {
-		if count > preferredCount {
-			return config.PreferredLanguage
-		}
-	}
-	return "en"
 }

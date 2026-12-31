@@ -76,7 +76,7 @@ func TestHistoryTranslationUsesVisibleBlocksAndExistingResponseCache(t *testing.
 	h.setResponses([]string{response, "Latest paragraph.\n\nAnother unseen paragraph."})
 	h.layout(80, 0)
 	var sources []string
-	view := sessionTranslator{threadID: "thread-a", cliTranslator: cliTranslator{config: translationConfig{PreferredLanguage: "ja", TargetLanguage: "Auto", Model: "model-a"}, modelSelected: true, cache: cache}}
+	view := sessionTranslator{threadID: "thread-a", cliTranslator: cliTranslator{config: translationConfig{PreferredLanguage: "ja", TargetLanguage: "Preferred", Model: "model-a"}, modelSelected: true, cache: cache}}
 	view.run = func(_ context.Context, input codex.Input) (string, error) {
 		var params translation.Params
 		if err := json.Unmarshal([]byte(input.Text), &params); err != nil {

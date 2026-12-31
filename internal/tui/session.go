@@ -16,7 +16,6 @@ const sessionTranslationInstructions = "Translate conversation prose naturally. 
 type sessionTranslator struct {
 	cliTranslator
 	threadID string
-	target   string
 }
 
 func (s *sessionTranslator) read(ctx context.Context) ([]string, error) {
